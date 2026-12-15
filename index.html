@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>La mia agenda</title>
+<meta name="theme-color" content="#5b4636">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&family=Libre+Franklin:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>La mia agenda</h1>
+  <nav class="bar">
+    <button id="b-prev" aria-label="Giorno precedente">‹</button>
+    <button id="b-today">Oggi</button>
+    <button id="b-next" aria-label="Giorno successivo">›</button>
+    <label class="cal" title="Vai a una data"><span>📅</span><input type="date" id="b-date" aria-label="Vai a una data"></label>
+    <button id="b-week" aria-pressed="false">Settimana</button>
+    <button id="b-menu" aria-label="Altro">⋯</button>
+  </nav>
+  <div class="filters" role="group" aria-label="Filtro ambiti">
+    <button data-f="all" aria-pressed="true">Tutto</button>
+    <button data-f="Privato" class="f-priv" aria-pressed="false">Privato</button>
+    <button data-f="Lavoro" class="f-lav" aria-pressed="false">Lavoro</button>
+    <button data-f="Associazione" class="f-ass" aria-pressed="false">Associazione</button>
+  </div>
+</header>
+
+<main id="view"></main>
+
+<a class="claude" href="https://claude.ai/new" target="_blank" rel="noopener" aria-label="Apri Claude">
+  <svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M12 2l1.6 6.2L20 6l-4.6 4.6L22 12l-6.6 1.4L20 18l-6.4-2.2L12 22l-1.6-6.2L4 18l4.6-4.6L2 12l6.6-1.4L4 6l6.4 2.2z"/></svg>
+</a>
+
+<div id="sheet" class="sheet" hidden></div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
