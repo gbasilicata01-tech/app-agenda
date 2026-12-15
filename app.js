@@ -202,6 +202,9 @@ function apriFeste(k) {
 function apriMenu() {
   const r = dati.ricorrenze.map((x, i) => [x, i]).sort((a, b) => a[0].giorno.localeCompare(b[0].giorno));
   apri(`<h2>Impostazioni <button class="btn" data-chiudi>Chiudi</button></h2>
+    <h3>Mostra</h3>
+    <div class="filters" role="group" aria-label="Filtro ambiti">${['all', ...Object.keys(AMBITI)].map(f =>
+      `<button class="btn${f === 'all' ? '' : ' f-' + f.slice(0, 3).toLowerCase().replace('pri', 'priv')}" data-f="${f}" aria-pressed="${filtro === f}">${f === 'all' ? 'Tutto' : f}</button>`).join('')}</div>
     <h3>Ricorrenze (compleanni, onomastici, anniversari)</h3>
     <p class="muted">Per ora si inseriscono a mano. Più avanti arriveranno da Google Contatti.</p>
     ${r.map(([x, i]) => `<div class="fe"><span><span class="k">${esc(x.tipo)} · ${x.giorno.split('-').reverse().join('/')}${x.anno ? '/' + x.anno : ''}</span>${esc(x.nome)}</span><button class="x btn" data-togli="${i}" aria-label="Elimina">×</button></div>`).join('') || '<p class="muted">Nessuna ricorrenza.</p>'}
@@ -234,11 +237,13 @@ $('#b-today').onclick = () => vai(oggi());
 $('#b-date').onchange = e => { if (e.target.value) vai(daIso(e.target.value)); };
 $('#b-week').onclick = () => { vista = vista === 'settimana' ? 'giorno' : 'settimana'; disegna(); };
 $('#b-menu').onclick = apriMenu;
-document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => {
-  filtro = b.dataset.f;
-  document.querySelectorAll('[data-f]').forEach(x => x.setAttribute('aria-pressed', x === b));
-  disegna();
-});
+/* Filtro ambiti (nel menu ⋯): quando è attivo, il pulsante ⋯ prende il colore dell'ambito */
+function segnaFiltro() {
+  const b = $('#b-menu');
+  b.style.background = filtro === 'all' ? '' : AMBITI[filtro];
+  b.style.borderColor = filtro === 'all' ? '' : AMBITI[filtro];
+  b.title = filtro === 'all' ? 'Altro' : 'Filtro: ' + filtro;
+}
 document.addEventListener('keydown', e => {
   if (e.target.closest('input,textarea,select')) return;
   if (!$('#sheet').hidden) { if (e.key === 'Escape') chiudi(); return; }
@@ -265,7 +270,10 @@ document.addEventListener('click', e => {
   if ((el = t.closest('[data-postit]'))) return apriPostit(el.dataset.postit);
   if ((el = t.closest('[data-feste]'))) return apriFeste(el.dataset.feste);
   if ((el = t.closest('[data-vai]'))) { vista = 'giorno'; return vai(daIso(el.dataset.vai)); }
+  if ((el = t.closest('[data-f]'))) { filtro = el.dataset.f; segnaFiltro(); chiudi(); return; }
   if (t.closest('[data-chiudi]') || t.id === 'sheet') return chiudi();
+  /* Toccando un punto vuoto della pagina si apre il post-it */
+  if ((el = t.closest('.page')) && !t.closest('textarea,button,a,label,input,.appt')) return apriPostit(el.dataset.data);
   if ((el = t.closest('[data-elimina]'))) {
     const [k, i] = el.dataset.elimina.split('|');
     const v = giorno(k).voci.splice(+i, 1)[0]; salva(); apriPostit(k);
