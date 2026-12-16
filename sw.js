@@ -1,5 +1,5 @@
 /* Fa funzionare l'agenda anche senza rete: conserva una copia dei file dell'app. */
-const CACHE = 'agenda-v0.4';
+const CACHE = 'agenda-v0.5';
 const FILE = ['./', 'index.html', 'style.css', 'app.js', 'santi.json', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILE))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

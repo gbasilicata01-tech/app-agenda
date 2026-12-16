@@ -1,4 +1,4 @@
-/* La mia agenda - versione 0.4 (collegamento con Google Drive)
+/* La mia agenda - versione 0.5 (Drive personale + voci Associazione su Civiltà 2.0)
    Fasi 2-4 della roadmap: pagina del giorno, navigazione, vista settimana,
    post-it con categorie/ambiti/spunte, note di fine giornata, salvataggio sul dispositivo.
    Il formato dei giorni è lo stesso dei file nella cartella Agenda/Giorni su Drive. */
@@ -349,9 +349,13 @@ const API = 'https://www.googleapis.com/drive/v3/';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
 const CHIAVE_DRIVE = 'agenda.drive';
 const IMPOSTAZIONI = '_impostazioni';
+/* Cartella Agenda/Giorni del Drive di Civiltà 2.0, condivisa con l'account personale:
+   ogni voce con ambito "Associazione" viene copiata lì in automatico (solo in uscita). */
+const CIVILTA_GIORNI = '1ehtrqhYmKtv4JepZsrdhKO1sn130a13H';
+const soloAss = k => { const g = dati.giorni[k]; return JSON.stringify({ data: k, voci: g ? g.voci.filter(v => v.ambito === 'Associazione') : [], inseritoDa: drv.email || '' }); };
 
 let drv = (() => {
-  try { return Object.assign({ collegato: false, firme: {}, remoti: {}, ids: {} }, JSON.parse(localStorage.getItem(CHIAVE_DRIVE)) || {}); }
+  try { return Object.assign({ collegato: false, firme: {}, remoti: {}, ids: {}, civ: {} }, JSON.parse(localStorage.getItem(CHIAVE_DRIVE)) || {}); }
   catch (e) { return { collegato: false, firme: {}, remoti: {}, ids: {} }; }
 })();
 function salvaDrv() { try { localStorage.setItem(CHIAVE_DRIVE, JSON.stringify(drv)); } catch (e) { /* pazienza */ } }
@@ -437,7 +441,7 @@ function unisci(locale, remoto) {
   });
 }
 
-let inCorso = false, timerSync = null, statoTesto = '';
+let inCorso = false, timerSync = null, statoTesto = '', statoCiv = '';
 function programmaSync() {
   if (!drv.collegato || inCorso) return;
   clearTimeout(timerSync); timerSync = setTimeout(() => sincronizza(false), 3000);
@@ -486,10 +490,30 @@ async function sincronizza(aMano) {
       if (drv.firme[k] === firma(contenuto(k))) continue;
       await invia(k); inviati++;
     }
+    /* 3. Copia le voci "Associazione" nel Drive di Civiltà 2.0 */
+    if (!drv.civ) drv.civ = {};
+    let civ = 0;
+    for (const k of Object.keys(dati.giorni)) {
+      const corpo = soloAss(k), c = drv.civ[k], ha = JSON.parse(corpo).voci.length > 0;
+      if (!ha && !c) continue;
+      if (c && c.firma === firma(corpo)) continue;
+      try {
+        let r;
+        if (c && c.id) r = await api(UPLOAD + '/' + c.id + '?uploadType=media&fields=id', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: corpo });
+        else {
+          const fd = new FormData();
+          fd.append('metadata', new Blob([JSON.stringify({ name: k + '.json', mimeType: 'application/json', parents: [CIVILTA_GIORNI] })], { type: 'application/json' }));
+          fd.append('file', new Blob([corpo], { type: 'application/json' }));
+          r = await api(UPLOAD + '?uploadType=multipart&fields=id', { method: 'POST', body: fd });
+        }
+        drv.civ[k] = { id: r.id, firma: firma(corpo) }; civ++;
+      } catch (e) { if (e.message === 'scaduto') throw e; statoCiv = 'Civiltà 2.0 non raggiungibile (' + e.message + ')'; break; }
+    }
+    if (civ) statoCiv = '';
     drv.ultima = new Date().toISOString(); salvaDrv();
     statoTesto = '';
     if (cambiati) disegna();
-    if (aMano) avviso(cambiati || inviati ? `Drive aggiornato: ${inviati} inviati, ${cambiati} ricevuti.` : 'Drive è già aggiornato.');
+    if (aMano) avviso(cambiati || inviati ? `Drive aggiornato: ${inviati} inviati, ${cambiati} ricevuti${civ ? ', ' + civ + ' a Civiltà 2.0' : ''}.` : 'Drive è già aggiornato.');
   } catch (e) {
     statoTesto = e.message === 'scaduto' ? 'Accesso scaduto: tocca lo schermo per ricollegare Drive.' : 'Non sono riuscita a sincronizzare: ' + e.message;
     salvaDrv();
@@ -509,14 +533,14 @@ async function collegaDrive() {
 }
 function scollegaDrive() {
   try { if (drv.token && window.google) google.accounts.oauth2.revoke(drv.token, () => {}); } catch (e) { /* */ }
-  drv = { collegato: false, firme: {}, remoti: {}, ids: {} }; salvaDrv(); segnaDrive(); apriMenu(); avviso('Drive scollegato. I dati restano sul telefono.');
+  drv = { collegato: false, firme: {}, remoti: {}, ids: {}, civ: {} }; salvaDrv(); segnaDrive(); apriMenu(); avviso('Drive scollegato. I dati restano sul telefono.');
 }
 
 function statoDrive() {
   if (!drv.collegato) return `<div id="d-stato"><p class="muted">Collega l'agenda al tuo Drive: i giorni verranno salvati nella cartella Agenda/Giorni e li ritroverai su ogni dispositivo.</p>
     <button class="btn main" id="d-collega">Collega Google Drive</button></div>`;
   const quando = drv.ultima ? new Date(drv.ultima).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'mai';
-  return `<div id="d-stato"><p class="muted">Collegato${drv.email ? ' a ' + esc(drv.email) : ''}. Ultima sincronizzazione: ${quando}.${statoTesto ? '<br>' + esc(statoTesto) : ''}</p>
+  return `<div id="d-stato"><p class="muted">Collegato${drv.email ? ' a ' + esc(drv.email) : ''}. Ultima sincronizzazione: ${quando}.<br>Le voci «Associazione» vanno anche a Civiltà 2.0.${statoTesto ? '<br>' + esc(statoTesto) : ''}${statoCiv ? '<br>' + esc(statoCiv) : ''}</p>
     <div class="row"><button class="btn main" id="d-sync">Sincronizza ora</button><button class="btn" id="d-scollega">Scollega</button></div></div>`;
 }
 /* Un puntino sul pulsante ⋯: verde se tutto a posto, arancione se serve ricollegarsi */
