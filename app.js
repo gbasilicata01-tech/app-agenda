@@ -1,4 +1,4 @@
-/* La mia agenda - versione 0.3
+/* La mia agenda - versione 0.4 (collegamento con Google Drive)
    Fasi 2-4 della roadmap: pagina del giorno, navigazione, vista settimana,
    post-it con categorie/ambiti/spunte, note di fine giornata, salvataggio sul dispositivo.
    Il formato dei giorni è lo stesso dei file nella cartella Agenda/Giorni su Drive. */
@@ -47,6 +47,7 @@ function carica() {
 function salva() {
   try { localStorage.setItem(CHIAVE, JSON.stringify(dati)); }
   catch (e) { avviso('Attenzione: non riesco a salvare sul dispositivo.'); }
+  if (typeof programmaSync === 'function') programmaSync();
 }
 function giorno(data) {
   if (!dati.giorni[data]) dati.giorni[data] = { data, voci: [], foto: [], noteFineGiornata: '' };
@@ -218,6 +219,8 @@ function apriMenu() {
     </form>
     <h3>Cose da fare non completate</h3>
     <label class="chk"><input type="checkbox" id="s-riporta"${dati.impostazioni.riporta ? ' checked' : ''}> Riportale in automatico al giorno dopo</label>
+    <h3>Google Drive</h3>
+    ${statoDrive()}
     <h3>Copia di sicurezza</h3>
     <p class="muted">Finché non c'è il collegamento a Drive, i dati restano su questo dispositivo. Puoi salvarne una copia o ripristinarla.</p>
     <div class="row"><button class="btn" id="s-esporta">Scarica copia</button>
@@ -280,6 +283,9 @@ document.addEventListener('click', e => {
     return;
   }
   if ((el = t.closest('[data-togli]'))) { dati.ricorrenze.splice(+el.dataset.togli, 1); salva(); apriMenu(); return; }
+  if (t.id === 'd-collega') { collegaDrive(); return; }
+  if (t.id === 'd-sync') { sincronizza(true); return; }
+  if (t.id === 'd-scollega') { scollegaDrive(); return; }
   if (t.id === 's-esporta') {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(dati, null, 2)], { type: 'application/json' }));
@@ -332,6 +338,202 @@ document.addEventListener('submit', e => {
     salva(); apriMenu(); avviso('Ricorrenza aggiunta.');
   }
 });
+
+/* ---------- Collegamento con Google Drive ----------
+   I giorni sono salvati come file AAAA-MM-GG.json nella cartella Agenda/Giorni del Drive personale,
+   le ricorrenze in Agenda/impostazioni.json. Il telefono resta la copia di lavoro:
+   Drive riceve le modifiche e, all'apertura, restituisce quelle fatte da altri dispositivi. */
+const CLIENT_ID = '210843560071-rkvrj98vac7isdc06v5p6s7sr36i5da7.apps.googleusercontent.com';
+const SCOPE = 'https://www.googleapis.com/auth/drive';
+const API = 'https://www.googleapis.com/drive/v3/';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
+const CHIAVE_DRIVE = 'agenda.drive';
+const IMPOSTAZIONI = '_impostazioni';
+
+let drv = (() => {
+  try { return Object.assign({ collegato: false, firme: {}, remoti: {}, ids: {} }, JSON.parse(localStorage.getItem(CHIAVE_DRIVE)) || {}); }
+  catch (e) { return { collegato: false, firme: {}, remoti: {}, ids: {} }; }
+})();
+function salvaDrv() { try { localStorage.setItem(CHIAVE_DRIVE, JSON.stringify(drv)); } catch (e) { /* pazienza */ } }
+
+/* Impronta di un contenuto, per sapere se è cambiato dall'ultima sincronizzazione */
+function firma(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return String(h); }
+const contenuto = k => k === IMPOSTAZIONI
+  ? JSON.stringify({ ricorrenze: dati.ricorrenze, riporta: dati.impostazioni.riporta })
+  : (JSON.stringify(dati.giorni[k]) || '');
+const vuoto = g => !g || (!g.voci.length && !(g.foto || []).length && !g.noteFineGiornata);
+
+/* Accesso */
+let clientToken = null, attesaToken = null, ultimoTentativo = 0;
+const tokenValido = () => drv.token && drv.scade > Date.now() + 60000;
+function chiediToken(prompt) {
+  if (!window.google || !google.accounts || !google.accounts.oauth2) return Promise.reject(new Error('Google non è ancora pronto, riprova tra un momento.'));
+  if (attesaToken) return attesaToken;
+  attesaToken = new Promise((ok, ko) => {
+    clientToken = google.accounts.oauth2.initTokenClient({
+      client_id: CLIENT_ID, scope: SCOPE, login_hint: drv.email || 'g.basilicata01@gmail.com',
+      callback: r => {
+        attesaToken = null;
+        if (r.error) return ko(new Error(r.error));
+        drv.token = r.access_token; drv.scade = Date.now() + (r.expires_in || 3600) * 1000; drv.collegato = true; salvaDrv(); ok();
+      },
+      error_callback: e => { attesaToken = null; ko(new Error(e && e.type === 'popup_closed' ? 'Accesso annullato.' : 'Accesso non riuscito.')); }
+    });
+    clientToken.requestAccessToken({ prompt });
+  });
+  return attesaToken;
+}
+
+async function api(url, opz = {}) {
+  const r = await fetch(url, Object.assign({}, opz, { headers: Object.assign({ Authorization: 'Bearer ' + drv.token }, opz.headers || {}) }));
+  if (r.status === 401) { drv.token = null; salvaDrv(); throw new Error('scaduto'); }
+  if (!r.ok) throw new Error('Drive ha risposto ' + r.status);
+  return r.status === 204 ? null : r.json();
+}
+const cerca = q => api(API + 'files?' + new URLSearchParams({ q, fields: 'nextPageToken,files(id,name,modifiedTime)', pageSize: '1000', spaces: 'drive' }));
+
+/* Cartelle Agenda e Agenda/Giorni: le trova (o le crea se mancano) */
+async function cartella(nome, genitore) {
+  const q = `name='${nome}' and mimeType='application/vnd.google-apps.folder' and trashed=false` + (genitore ? ` and '${genitore}' in parents` : ` and 'me' in owners`);
+  const r = await cerca(q);
+  if (r.files.length) return r.files[0].id;
+  const c = await api(API + 'files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: nome, mimeType: 'application/vnd.google-apps.folder', parents: genitore ? [genitore] : undefined }) });
+  return c.id;
+}
+async function cartelle() {
+  if (!drv.agenda) { drv.agenda = await cartella('Agenda'); salvaDrv(); }
+  if (!drv.giorni) { drv.giorni = await cartella('Giorni', drv.agenda); salvaDrv(); }
+}
+
+async function scarica(id) {
+  const r = await fetch(API + 'files/' + id + '?alt=media', { headers: { Authorization: 'Bearer ' + drv.token } });
+  if (r.status === 401) { drv.token = null; throw new Error('scaduto'); }
+  if (!r.ok) throw new Error('Drive ha risposto ' + r.status);
+  return r.json();
+}
+async function invia(k) {
+  const nome = k === IMPOSTAZIONI ? 'impostazioni.json' : k + '.json';
+  const corpo = contenuto(k), id = drv.ids[k];
+  let r;
+  if (id) {
+    r = await api(UPLOAD + '/' + id + '?uploadType=media&fields=id,modifiedTime', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: corpo });
+  } else {
+    const fd = new FormData();
+    fd.append('metadata', new Blob([JSON.stringify({ name: nome, mimeType: 'application/json', parents: [k === IMPOSTAZIONI ? drv.agenda : drv.giorni] })], { type: 'application/json' }));
+    fd.append('file', new Blob([corpo], { type: 'application/json' }));
+    r = await api(UPLOAD + '?uploadType=multipart&fields=id,modifiedTime', { method: 'POST', body: fd });
+  }
+  drv.ids[k] = r.id; drv.remoti[k] = r.modifiedTime; drv.firme[k] = firma(corpo);
+}
+
+/* Unisce un giorno arrivato da Drive con quello del telefono, se sono cambiati tutti e due */
+function unisci(locale, remoto) {
+  const ids = new Set(locale.voci.map(v => v.id));
+  return Object.assign({}, remoto, locale, {
+    voci: locale.voci.concat(remoto.voci.filter(v => !ids.has(v.id))),
+    foto: (locale.foto || []).concat((remoto.foto || []).filter(f => !(locale.foto || []).some(x => x.id === f.id))),
+    noteFineGiornata: locale.noteFineGiornata || remoto.noteFineGiornata
+  });
+}
+
+let inCorso = false, timerSync = null, statoTesto = '';
+function programmaSync() {
+  if (!drv.collegato || inCorso) return;
+  clearTimeout(timerSync); timerSync = setTimeout(() => sincronizza(false), 3000);
+}
+
+async function sincronizza(aMano) {
+  if (!drv.collegato || inCorso) return;
+  if (!tokenValido()) {
+    if (aMano) { try { await chiediToken(''); } catch (e) { avviso(e.message); return; } }
+    else { statoTesto = 'In attesa: tocca lo schermo per ricollegare Drive.'; return; }
+  }
+  inCorso = true; statoTesto = 'Sincronizzazione in corso…';
+  try {
+    await cartelle();
+    /* 1. Scarica ciò che è cambiato su Drive */
+    let cambiati = 0, pagina = '';
+    const remotiVisti = {};
+    do {
+      const r = await api(API + 'files?' + new URLSearchParams({ q: `'${drv.giorni}' in parents and trashed=false`, fields: 'nextPageToken,files(id,name,modifiedTime)', pageSize: '1000', pageToken: pagina }));
+      for (const f of r.files) { const k = f.name.replace(/\.json$/, ''); if (/^\d{4}-\d{2}-\d{2}$/.test(k)) remotiVisti[k] = f; }
+      pagina = r.nextPageToken || '';
+    } while (pagina);
+    const imp = await cerca(`name='impostazioni.json' and '${drv.agenda}' in parents and trashed=false`);
+    if (imp.files[0]) remotiVisti[IMPOSTAZIONI] = imp.files[0];
+    for (const [k, f] of Object.entries(remotiVisti)) {
+      drv.ids[k] = f.id;
+      if (drv.remoti[k] === f.modifiedTime) continue;
+      const remoto = await scarica(f.id);
+      const localeCambiato = drv.firme[k] !== firma(contenuto(k));
+      if (k === IMPOSTAZIONI) {
+        if (!localeCambiato || !drv.firme[k]) { dati.ricorrenze = remoto.ricorrenze || []; if ('riporta' in remoto) dati.impostazioni.riporta = remoto.riporta; }
+        else { const nomi = new Set(dati.ricorrenze.map(x => x.nome + x.giorno)); dati.ricorrenze = dati.ricorrenze.concat((remoto.ricorrenze || []).filter(x => !nomi.has(x.nome + x.giorno))); }
+      } else {
+        const locale = dati.giorni[k];
+        dati.giorni[k] = (!locale || !localeCambiato || !drv.firme[k] && vuoto(locale)) ? remoto : unisci(locale, remoto);
+      }
+      drv.remoti[k] = f.modifiedTime;
+      drv.firme[k] = firma(k === IMPOSTAZIONI ? JSON.stringify(remoto) : JSON.stringify(remoto));
+      cambiati++;
+    }
+    try { localStorage.setItem(CHIAVE, JSON.stringify(dati)); } catch (e) { /* */ }
+    /* 2. Carica ciò che è cambiato sul telefono */
+    let inviati = 0;
+    for (const k of [...Object.keys(dati.giorni), IMPOSTAZIONI]) {
+      if (k !== IMPOSTAZIONI && vuoto(dati.giorni[k]) && !drv.ids[k]) continue;
+      if (drv.firme[k] === firma(contenuto(k))) continue;
+      await invia(k); inviati++;
+    }
+    drv.ultima = new Date().toISOString(); salvaDrv();
+    statoTesto = '';
+    if (cambiati) disegna();
+    if (aMano) avviso(cambiati || inviati ? `Drive aggiornato: ${inviati} inviati, ${cambiati} ricevuti.` : 'Drive è già aggiornato.');
+  } catch (e) {
+    statoTesto = e.message === 'scaduto' ? 'Accesso scaduto: tocca lo schermo per ricollegare Drive.' : 'Non sono riuscita a sincronizzare: ' + e.message;
+    salvaDrv();
+    if (aMano) avviso(statoTesto);
+  } finally { inCorso = false; segnaDrive(); if (!$('#sheet').hidden && $('#d-stato')) $('#d-stato').outerHTML = statoDrive(); }
+}
+
+async function collegaDrive() {
+  try {
+    await chiediToken('consent');
+    const io = await api(API + 'about?fields=user(emailAddress)').catch(() => null);
+    if (io && io.user) drv.email = io.user.emailAddress;
+    salvaDrv();
+    avviso('Drive collegato. Sincronizzo…');
+    await sincronizza(true);
+  } catch (e) { avviso(e.message); }
+}
+function scollegaDrive() {
+  try { if (drv.token && window.google) google.accounts.oauth2.revoke(drv.token, () => {}); } catch (e) { /* */ }
+  drv = { collegato: false, firme: {}, remoti: {}, ids: {} }; salvaDrv(); segnaDrive(); apriMenu(); avviso('Drive scollegato. I dati restano sul telefono.');
+}
+
+function statoDrive() {
+  if (!drv.collegato) return `<div id="d-stato"><p class="muted">Collega l'agenda al tuo Drive: i giorni verranno salvati nella cartella Agenda/Giorni e li ritroverai su ogni dispositivo.</p>
+    <button class="btn main" id="d-collega">Collega Google Drive</button></div>`;
+  const quando = drv.ultima ? new Date(drv.ultima).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'mai';
+  return `<div id="d-stato"><p class="muted">Collegato${drv.email ? ' a ' + esc(drv.email) : ''}. Ultima sincronizzazione: ${quando}.${statoTesto ? '<br>' + esc(statoTesto) : ''}</p>
+    <div class="row"><button class="btn main" id="d-sync">Sincronizza ora</button><button class="btn" id="d-scollega">Scollega</button></div></div>`;
+}
+/* Un puntino sul pulsante ⋯: verde se tutto a posto, arancione se serve ricollegarsi */
+function segnaDrive() {
+  const b = $('#b-menu'); if (!b) return;
+  b.classList.toggle('drv-ok', drv.collegato && tokenValido() && !statoTesto);
+  b.classList.toggle('drv-attesa', drv.collegato && (!tokenValido() || !!statoTesto));
+}
+
+/* Quando l'accesso è scaduto, il primo tocco sullo schermo lo rinnova (Google vuole un gesto dell'utente) */
+document.addEventListener('pointerdown', () => {
+  if (!drv.collegato || tokenValido() || attesaToken || Date.now() - ultimoTentativo < 60000) return;
+  ultimoTentativo = Date.now();
+  chiediToken('').then(() => sincronizza(false)).catch(() => {});
+}, true);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sincronizza(false); });
+window.addEventListener('load', () => { segnaDrive(); if (drv.collegato && tokenValido()) sincronizza(false); });
 
 /* ---------- Avvio ---------- */
 riporta();
