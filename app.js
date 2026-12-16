@@ -1,5 +1,5 @@
-/* La mia agenda - versione 0.6 (foto sui giorni: miniature nell'agenda, originali su Drive;
-   foto Associazione nella cartella Agenda/Foto di Civiltà 2.0)
+/* La mia agenda - versione 0.7 (cartelle, tag e commenti sulle foto; ricerca)
+   0.6: foto sui giorni, miniature nell'agenda, originali su Drive (Associazione su Civiltà 2.0)
    Fasi 2-4 della roadmap: pagina del giorno, navigazione, vista settimana,
    post-it con categorie/ambiti/spunte, note di fine giornata, salvataggio sul dispositivo.
    Il formato dei giorni è lo stesso dei file nella cartella Agenda/Giorni su Drive. */
@@ -270,7 +270,29 @@ function miniatura(file) {
   });
 }
 
-let ambitoFoto = null;
+/* ---------- Cartelle, tag e commenti (passo 8) ----------
+   Ogni foto può stare in una cartella con sottocartelle ("Est 4 / micronizzatore"):
+   le parti del percorso diventano tag da sole; altri tag si aggiungono a mano.
+   I tag sono solo sulle foto (le voci del post-it si trovano con la ricerca per parole). */
+const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const tagFoto = x => { const v = new Map(); for (const t of [...(x.cartella || []), ...(x.tag || [])]) if (!v.has(norm(t))) v.set(norm(t), t); return [...v.values()]; };
+const percorso = x => (x.cartella || []).join(' / ');
+function tutteLeFoto() { const r = []; for (const k of Object.keys(dati.giorni)) (dati.giorni[k].foto || []).forEach((x, i) => r.push([k, x, i])); return r; }
+/* Tutti i tag già usati, con quante foto ciascuno (per i suggerimenti e l'Indice) */
+function elencoTag() {
+  const m = new Map();
+  for (const [, x] of tutteLeFoto()) for (const t of tagFoto(x)) { const n = norm(t), e = m.get(n); if (e) e.n++; else m.set(n, { nome: t, n: 1 }); }
+  return [...m.values()].sort((a, b) => b.n - a.n || a.nome.localeCompare(b.nome, 'it'));
+}
+function elencoCartelle() { return [...new Set(tutteLeFoto().map(([, x]) => percorso(x)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'it')); }
+/* Se il tag esiste già (anche con maiuscole o accenti diversi) si usa quello: niente doppioni */
+function canonico(t) { const n = norm(t); const e = elencoTag().find(x => norm(x.nome) === n); return e ? e.nome : String(t).trim().replace(/\s+/g, ' '); }
+const leggiCartella = s => String(s || '').split(/[\/>]/).map(p => p.trim()).filter(Boolean).map(canonico);
+const datalist = () => `<datalist id="l-cart">${elencoCartelle().map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+  <datalist id="l-tag">${elencoTag().map(t => `<option value="${esc(t.nome)}">`).join('')}</datalist>`;
+const quandoBello = s => { const d = new Date(s); return isNaN(d) ? s : d.toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+
+let ambitoFoto = null, cartScelta = '';
 function apriFoto(k) {
   const d = daIso(k), g = giorno(k), amb = ambitoFoto || (filtro === 'all' ? 'Privato' : filtro);
   const f = (g.foto || []).map((x, i) => [x, i]).filter(([x]) => passa(x.ambito));
@@ -278,17 +300,20 @@ function apriFoto(k) {
     <h3>Ambito delle prossime foto</h3>
     <div class="filters" role="group" aria-label="Ambito">${Object.keys(AMBITI).map(a =>
       `<button class="btn f-${a.slice(0, 3).toLowerCase().replace('pri', 'priv')}" data-ambfoto="${k}|${a}" aria-pressed="${a === amb}">${a}</button>`).join('')}</div>
-    <p class="muted">${amb === 'Associazione' ? 'Gli originali andranno sul Drive di Civiltà 2.0, cartella Agenda/Foto.' : 'Gli originali andranno sul tuo Drive, cartella Agenda/Foto.'} Nell'agenda resta solo una miniatura.</p>
+    <h3>Cartella (facoltativa)</h3>
+    <div class="form" style="margin:0;padding:0;border:0"><input type="text" id="f-cart" list="l-cart" value="${esc(cartScelta)}" placeholder="Es. Est 4 / micronizzatore" autocomplete="off"></div>
+    <p class="muted">${amb === 'Associazione' ? 'Gli originali andranno sul Drive di Civiltà 2.0' : 'Gli originali andranno sul tuo Drive'}, in Agenda/Foto/${cartScelta.trim() ? esc(leggiCartella(cartScelta).join('/')) : 'mese'}. Per una sottocartella usa la barra /. Nell'agenda resta solo una miniatura.</p>
     <div class="row">
       <label class="btn main fbtn">📷 Scatta<input type="file" accept="image/*" capture="environment" data-nuovefoto="${k}" hidden></label>
       <label class="btn fbtn">🖼 Dalla galleria<input type="file" accept="image/*" multiple data-nuovefoto="${k}" hidden></label>
     </div>
     ${f.length ? `<h3>Già sul giorno</h3><div class="thumbs">${f.map(([x, i]) =>
-      `<button data-vedi="${k}|${i}" style="border-color:${AMBITI[x.ambito]}"><img src="${esc(x.miniatura)}" alt="">${x.driveId ? '' : '<span class="wait" title="Da caricare su Drive">⏳</span>'}</button>`).join('')}</div>` : ''}`);
+      `<button data-vedi="${k}|${i}" style="border-color:${AMBITI[x.ambito]}"><img src="${esc(x.miniatura)}" alt="">${x.driveId ? '' : '<span class="wait" title="Da caricare su Drive">⏳</span>'}</button>`).join('')}</div>` : ''}
+    ${datalist()}`);
 }
 
 async function aggiungiFoto(k, files) {
-  const amb = ambitoFoto || (filtro === 'all' ? 'Privato' : filtro);
+  const amb = ambitoFoto || (filtro === 'all' ? 'Privato' : filtro), cart = leggiCartella(cartScelta);
   let n = 0;
   for (const file of files) {
     try {
@@ -299,7 +324,7 @@ async function aggiungiFoto(k, files) {
       giorno(k).foto = giorno(k).foto || [];
       giorno(k).foto.push({ id, ambito: amb, miniatura: mini, scattata: `${iso(t)}T${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`,
         aggiunta: ora(), tipo: file.type || 'image/jpeg', nomeFile: null, driveId: null, drive: amb === 'Associazione' ? 'Civiltà 2.0' : 'personale',
-        tag: [], commenti: [] });
+        cartella: cart, tag: [], commenti: [] });
       n++;
     } catch (e) { avviso(e.message === 'Questa immagine non si apre.' ? e.message : 'Non riesco a tenere la foto sul telefono.'); }
   }
@@ -307,7 +332,7 @@ async function aggiungiFoto(k, files) {
   apriFoto(k);
 }
 
-/* Galleria a schermo intero */
+/* Galleria a schermo intero, con cartella, tag e commenti sotto la foto */
 let gal = null;
 function apriGalleria(k, i) {
   const lista = (giorno(k).foto || []).map((x, j) => [x, j]).filter(([x]) => passa(x.ambito)).map(([, j]) => j);
@@ -315,9 +340,10 @@ function apriGalleria(k, i) {
   gal = { k, lista, pos: Math.max(0, lista.indexOf(i)) };
   mostraGalleria();
 }
+const fotoCorrente = () => gal && giorno(gal.k).foto[gal.lista[gal.pos]];
 let urlGal = null;
 async function mostraGalleria() {
-  const { k, lista, pos } = gal, x = giorno(k).foto[lista[pos]], d = daIso(k);
+  const { k, lista, pos } = gal, x = fotoCorrente(), d = daIso(k);
   const s = $('#sheet');
   s.innerHTML = `<div class="gal" role="dialog" aria-label="Foto">
     <div class="gtop"><span>${d.getDate()} ${MESI[d.getMonth()].toLowerCase()} · ${pos + 1}/${lista.length} · <b style="color:${AMBITI[x.ambito]};background:#fff;padding:0 6px;border-radius:8px">${esc(x.ambito)}</b></span><button class="btn gb" data-chiudi>Chiudi</button></div>
@@ -328,8 +354,10 @@ async function mostraGalleria() {
       ${x.driveId ? `<a class="btn gb" href="https://drive.google.com/file/d/${esc(x.driveId)}/view" target="_blank" rel="noopener">Apri su Drive</a>` : ''}
       <button class="btn gb" data-togli-foto="${k}|${lista[pos]}">Togli</button>
       ${lista.length > 1 ? '<button class="btn gb" data-gal="1" aria-label="Foto successiva">›</button>' : ''}
-    </div></div>`;
+    </div>
+    <div class="gdet" id="g-det"></div></div>`;
   s.hidden = false;
+  dettagliFoto();
   if (urlGal) { URL.revokeObjectURL(urlGal); urlGal = null; }
   try {
     let blob = await DB.prendi(x.id).catch(() => null);
@@ -337,39 +365,106 @@ async function mostraGalleria() {
       const r = await fetch(API + 'files/' + x.driveId + '?alt=media', { headers: { Authorization: 'Bearer ' + drv.token } });
       if (r.ok) blob = await r.blob();
     }
-    if (!gal || giorno(k).foto[gal.lista[gal.pos]] !== x) return;
+    if (!gal || fotoCorrente() !== x) return;
     const st = $('#g-stato');
     if (blob) { urlGal = URL.createObjectURL(blob); $('#g-img').src = urlGal; if (st && x.driveId) st.textContent = ''; }
     else if (st && x.driveId) st.textContent = 'Senza rete vedi solo la miniatura';
   } catch (e) { /* resta la miniatura */ }
 }
+function dettagliFoto() {
+  const x = fotoCorrente(), el = $('#g-det');
+  if (!x || !el) return;
+  const daCart = new Set((x.cartella || []).map(norm));
+  el.innerHTML = `
+    <h3>Cartella</h3>
+    <form class="gf" id="g-fcart"><input type="text" id="g-cart" list="l-cart" value="${esc(percorso(x))}" placeholder="Nessuna (cartella del mese)" autocomplete="off"><button class="btn" type="submit">Salva</button></form>
+    <h3>Tag</h3>
+    <div class="chips">${tagFoto(x).map(t => daCart.has(norm(t))
+      ? `<span class="chip cart" title="Dalla cartella">📁 ${esc(t)}</span>`
+      : `<span class="chip">${esc(t)}<button data-togli-tag="${esc(t)}" aria-label="Togli il tag ${esc(t)}">×</button></span>`).join('') || '<span class="muted">Nessun tag.</span>'}</div>
+    <form class="gf" id="g-ftag"><input type="text" id="g-tag" list="l-tag" placeholder="Nuovo tag" autocomplete="off"><button class="btn" type="submit">Aggiungi</button></form>
+    <h3>Commenti</h3>
+    ${(x.commenti || []).map((c, i) => `<div class="comm"><span><span class="k">${esc(quandoBello(c.quando))}</span>${esc(c.testo)}</span><button class="x btn" data-togli-comm="${i}" aria-label="Elimina commento">×</button></div>`).join('') || '<p class="muted">Nessun commento.</p>'}
+    <form class="gf col" id="g-fcomm"><textarea id="g-comm" rows="2" placeholder="Scrivi un commento (o detta con il microfono della tastiera)"></textarea><button class="btn main" type="submit">Aggiungi commento</button></form>
+    ${datalist()}`;
+}
+function modificaFoto(f) { const x = fotoCorrente(); if (!x) return; f(x); salva(); dettagliFoto(); }
 
-/* Cartelle delle foto su Drive (personale o Civiltà), con sottocartella per mese */
-async function cartellaFoto(ass, mese) {
+/* ---------- Ricerca ----------
+   Cerca le parole in voci del post-it, note di fine giornata, tag/cartelle e commenti delle foto.
+   Risultati dal più recente. Rispetta il filtro degli ambiti. */
+function trova(q) {
+  const parole = norm(q).split(' ').filter(Boolean);
+  if (!parole.length) return [];
+  const ok = s => { const t = norm(s); return parole.every(p => t.includes(p)); };
+  const r = [];
+  for (const k of Object.keys(dati.giorni).sort().reverse()) {
+    const g = dati.giorni[k];
+    (g.foto || []).forEach((x, i) => {
+      if (passa(x.ambito) && ok([...tagFoto(x), ...(x.commenti || []).map(c => c.testo)].join(' '))) r.push({ k, foto: i, x });
+    });
+    g.voci.forEach(v => { if (passa(v.ambito) && ok(v.testo)) r.push({ k, voce: v }); });
+    if (g.noteFineGiornata && ok(g.noteFineGiornata)) r.push({ k, nota: g.noteFineGiornata });
+    if (r.length >= 200) break;
+  }
+  return r;
+}
+let ultimaRicerca = '';
+function apriCerca() {
+  const tags = elencoTag();
+  apri(`<h2>Cerca <button class="btn" data-chiudi>Chiudi</button></h2>
+    <div class="form" style="margin:0;padding:0;border:0"><input type="text" id="c-q" value="${esc(ultimaRicerca)}" placeholder="Parole o tag…" autocomplete="off" enterkeyhint="search"></div>
+    ${tags.length ? `<h3>Tag delle foto</h3><div class="chips">${tags.slice(0, 40).map(t => `<button class="chip t" data-cercatag="${esc(t.nome)}">${esc(t.nome)} <small>${t.n}</small></button>`).join('')}</div>` : ''}
+    <div id="c-ris"></div>`);
+  risultati();
+  setTimeout(() => $('#c-q') && $('#c-q').focus(), 50);
+}
+function risultati() {
+  const el = $('#c-ris'); if (!el) return;
+  const r = trova(ultimaRicerca);
+  if (!ultimaRicerca.trim()) { el.innerHTML = ''; return; }
+  el.innerHTML = `<h3>${r.length ? r.length + (r.length === 1 ? ' risultato' : ' risultati') : 'Nessun risultato'}</h3>` + r.map(o => {
+    const d = daIso(o.k), quando = `${GIORNI[d.getDay()].slice(0, 3)} ${d.getDate()} ${MESI[d.getMonth()].slice(0, 3).toLowerCase()} ${d.getFullYear()}`;
+    if (o.x) return `<button class="ris" data-risultato="${o.k}|${o.foto}" style="--c:${AMBITI[o.x.ambito]}"><img src="${esc(o.x.miniatura)}" alt=""><span><span class="k">${quando} · Foto · ${esc(o.x.ambito)}</span>${esc(tagFoto(o.x).join(', ') || 'senza tag')}${(o.x.commenti || []).length ? '<br><i>' + esc(o.x.commenti.map(c => c.testo).join(' · ')) + '</i>' : ''}</span></button>`;
+    if (o.voce) return `<button class="ris" data-risultato="${o.k}|v" style="--c:${AMBITI[o.voce.ambito]}"><span><span class="k">${quando} · ${CATEGORIE[o.voce.categoria].icona} ${esc(o.voce.categoria)} · ${esc(o.voce.ambito)}</span>${esc(o.voce.testo)}</span></button>`;
+    return `<button class="ris" data-risultato="${o.k}|n"><span><span class="k">${quando} · Nota di fine giornata</span>${esc(o.nota.length > 140 ? o.nota.slice(0, 140) + '…' : o.nota)}</span></button>`;
+  }).join('');
+}
+
+/* Cartelle delle foto su Drive (personale o Civiltà): Agenda/Foto/<cartella>/<sottocartella>, oppure Agenda/Foto/AAAA-MM */
+const partiDrive = (k, x) => (x.cartella && x.cartella.length ? x.cartella : [k.slice(0, 7)]);
+async function cartellaFoto(ass, parti) {
   drv.cartFoto = drv.cartFoto || {};
-  const chiave = (ass ? 'c:' : 'p:') + mese;
-  if (drv.cartFoto[chiave]) return drv.cartFoto[chiave];
-  const base = ass ? 'c:Foto' : 'p:Foto';
-  if (!drv.cartFoto[base]) {
+  let chiave = (ass ? 'c:' : 'p:') + 'Foto';
+  if (!drv.cartFoto[chiave]) {
     let agenda = drv.agenda;
     if (ass) agenda = (await api(API + 'files/' + CIVILTA_GIORNI + '?fields=parents')).parents[0];
-    drv.cartFoto[base] = await cartella('Foto', agenda);
+    drv.cartFoto[chiave] = await cartella('Foto', agenda);
   }
-  drv.cartFoto[chiave] = await cartella(mese, drv.cartFoto[base]);
+  let cur = drv.cartFoto[chiave];
+  for (const p of parti) {
+    chiave += '/' + p;
+    if (!drv.cartFoto[chiave]) drv.cartFoto[chiave] = await cartella(p, cur);
+    cur = drv.cartFoto[chiave];
+  }
   salvaDrv();
-  return drv.cartFoto[chiave];
+  return cur;
 }
+/* Descrizione del file su Drive: giorno, ambito, tag e commenti (servirà anche per i social) */
+const descrizione = (k, x) => [`Agenda · giorno ${k} · ambito ${x.ambito} · aggiunta ${x.aggiunta.replace('T', ' ')}`,
+  tagFoto(x).length ? 'Tag: ' + tagFoto(x).join(', ') : '',
+  ...(x.commenti || []).map(c => `${c.quando.replace('T', ' ')} — ${c.testo}`)].filter(Boolean).join('\n');
 
 /* Carica un originale con il caricamento "a riprese" di Drive (va bene anche per foto oltre i 5 MB) */
 async function caricaFoto(k, x) {
   const blob = await DB.prendi(x.id);
   if (!blob) return false; /* l'originale è su un altro dispositivo: lo caricherà quello */
-  const ass = x.ambito === 'Associazione';
-  const cart = await cartellaFoto(ass, k.slice(0, 7));
+  const ass = x.ambito === 'Associazione', parti = partiDrive(k, x);
+  const cart = await cartellaFoto(ass, parti);
   const est = (x.tipo.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
   const nome = `${k} ${x.scattata.slice(11).replace(/:/g, '.')} - ${x.ambito}.${est}`;
-  const meta = { name: nome, parents: [cart], mimeType: x.tipo,
-    description: `Agenda · giorno ${k} · ambito ${x.ambito} · aggiunta ${x.aggiunta.replace('T', ' ')}`,
+  const descr = descrizione(k, x);
+  const meta = { name: nome, parents: [cart], mimeType: x.tipo, description: descr,
     appProperties: { agendaId: x.id, giorno: k, ambito: x.ambito } };
   const r1 = await fetch(UPLOAD + '?uploadType=resumable&fields=id', { method: 'POST',
     headers: { Authorization: 'Bearer ' + drv.token, 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': x.tipo },
@@ -380,21 +475,51 @@ async function caricaFoto(k, x) {
   const r2 = await fetch(dove, { method: 'PUT', headers: { 'Content-Type': x.tipo }, body: blob });
   if (!r2.ok) throw new Error('Drive ha risposto ' + r2.status);
   const j = await r2.json();
-  x.driveId = j.id; x.nomeFile = nome;
+  x.driveId = j.id; x.nomeFile = nome; x.dove = parti.join('/'); x.descrFirma = firma(descr);
   await DB.togli(x.id).catch(() => {});
   return true;
 }
+/* Foto già su Drive: se è cambiata la cartella la sposta, se sono cambiati tag o commenti aggiorna la descrizione */
+async function aggiornaFotoDrive(k, x) {
+  const ass = x.ambito === 'Associazione', parti = partiDrive(k, x), descr = descrizione(k, x);
+  if (x.dove === undefined) x.dove = k.slice(0, 7); /* foto caricate con la versione 0.6 */
+  const sposta = x.dove !== parti.join('/');
+  if (!sposta && x.descrFirma === firma(descr)) return false;
+  let q = '?fields=id';
+  if (sposta) q += '&addParents=' + await cartellaFoto(ass, parti) + '&removeParents=' + await cartellaFoto(ass, x.dove.split('/'));
+  await api(API + 'files/' + x.driveId + q, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ description: descr }) });
+  x.dove = parti.join('/'); x.descrFirma = firma(descr);
+  return true;
+}
 async function caricaFotoInAttesa() {
-  let n = 0;
+  let n = 0, agg = 0;
   for (const k of Object.keys(dati.giorni)) {
     for (const x of dati.giorni[k].foto || []) {
-      if (x.driveId) continue;
-      try { if (await caricaFoto(k, x)) n++; }
-      catch (e) { if (e.message === 'scaduto') throw e; statoCiv = 'Foto non caricata (' + e.message + '), riprovo più tardi'; }
+      try {
+        if (!x.driveId) { if (await caricaFoto(k, x)) n++; }
+        else if (await aggiornaFotoDrive(k, x)) agg++;
+      } catch (e) { if (e.message === 'scaduto') throw e; statoCiv = 'Foto non sistemata su Drive (' + e.message + '), riprovo più tardi'; }
     }
   }
-  if (n) try { localStorage.setItem(CHIAVE, JSON.stringify(dati)); } catch (e) { /* */ }
+  if (n || agg) try { localStorage.setItem(CHIAVE, JSON.stringify(dati)); } catch (e) { /* */ }
   return n;
+}
+/* Indice dei tag: Agenda/Indice/tag.json sul Drive personale */
+async function aggiornaIndice() {
+  const corpo = JSON.stringify({ aggiornato: ora(), tag: elencoTag(), cartelle: elencoCartelle() }, null, 1);
+  const f = firma(corpo.replace(/"aggiornato": "[^"]*"/, ''));
+  if (drv.indiceFirma === f) return;
+  if (!drv.indice) drv.indice = await cartella('Indice', drv.agenda);
+  if (!drv.indiceId) { const e = await cerca(`name='tag.json' and '${drv.indice}' in parents and trashed=false`); if (e.files[0]) drv.indiceId = e.files[0].id; }
+  let r;
+  if (drv.indiceId) r = await api(UPLOAD + '/' + drv.indiceId + '?uploadType=media&fields=id', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: corpo });
+  else {
+    const fd = new FormData();
+    fd.append('metadata', new Blob([JSON.stringify({ name: 'tag.json', mimeType: 'application/json', parents: [drv.indice] })], { type: 'application/json' }));
+    fd.append('file', new Blob([corpo], { type: 'application/json' }));
+    r = await api(UPLOAD + '?uploadType=multipart&fields=id', { method: 'POST', body: fd });
+  }
+  drv.indiceId = r.id; drv.indiceFirma = f;
 }
 
 /* ---------- Avvisi ---------- */
@@ -409,6 +534,7 @@ $('#b-today').onclick = () => vai(oggi());
 $('#b-date').onchange = e => { if (e.target.value) vai(daIso(e.target.value)); };
 $('#b-week').onclick = () => { vista = vista === 'settimana' ? 'giorno' : 'settimana'; disegna(); };
 $('#b-menu').onclick = apriMenu;
+$('#b-cerca').onclick = apriCerca;
 /* Filtro ambiti (nel menu ⋯): quando è attivo, il pulsante ⋯ prende il colore dell'ambito */
 function segnaFiltro() {
   const b = $('#b-menu');
@@ -458,6 +584,15 @@ document.addEventListener('click', e => {
   if ((el = t.closest('[data-galleria]'))) return apriGalleria(el.dataset.galleria, -1);
   if ((el = t.closest('[data-vedi]'))) { const [k, i] = el.dataset.vedi.split('|'); return apriGalleria(k, +i); }
   if ((el = t.closest('[data-ambfoto]'))) { const [k, a] = el.dataset.ambfoto.split('|'); ambitoFoto = a; return apriFoto(k); }
+  if ((el = t.closest('[data-cercatag]'))) { ultimaRicerca = el.dataset.cercatag; $('#c-q').value = ultimaRicerca; return risultati(); }
+  if ((el = t.closest('[data-risultato]'))) {
+    const [k, i] = el.dataset.risultato.split('|');
+    chiudi(); vista = 'giorno'; vai(daIso(k));
+    if (i === 'v') apriPostit(k); else if (i !== 'n') apriGalleria(k, +i);
+    return;
+  }
+  if ((el = t.closest('[data-togli-tag]'))) { const n = norm(el.dataset.togliTag); return modificaFoto(x => { x.tag = (x.tag || []).filter(t => norm(t) !== n); }); }
+  if ((el = t.closest('[data-togli-comm]'))) { if (!confirm('Eliminare questo commento?')) return; return modificaFoto(x => { x.commenti.splice(+el.dataset.togliComm, 1); }); }
   if ((el = t.closest('[data-gal]'))) { gal.pos = (gal.pos + +el.dataset.gal + gal.lista.length) % gal.lista.length; return mostraGalleria(); }
   if ((el = t.closest('[data-togli-foto]'))) {
     const [k, i] = el.dataset.togliFoto.split('|'), x = giorno(k).foto[+i];
@@ -512,6 +647,8 @@ document.addEventListener('input', e => {
   const t = e.target;
   if (t.dataset.nota) { clearTimeout(tn); const k = t.dataset.nota, v = t.value; tn = setTimeout(() => { giorno(k).noteFineGiornata = v; salva(); }, 400); }
   if (t.id === 'f-testo') { const c = indovina(t.value); if (c) $('#f-cat').value = c; }
+  if (t.id === 'f-cart') { cartScelta = t.value; const m = t.closest('.panel').querySelector('p.muted'); if (m) m.textContent = m.textContent.replace(/Agenda\/Foto\/[^.]*\./, `Agenda/Foto/${t.value.trim() ? leggiCartella(t.value).join('/') : 'mese'}.`); }
+  if (t.id === 'c-q') { ultimaRicerca = t.value; risultati(); }
 });
 
 document.addEventListener('submit', e => {
@@ -527,6 +664,22 @@ document.addEventListener('submit', e => {
       importante: $('#f-imp').checked, fatto: false, tag: [], progetto: null, creato: ora(), creatoDa: 'app'
     });
     salva(); apriPostit(k);
+  }
+  if (f.id === 'g-fcart') {
+    const c = leggiCartella($('#g-cart').value);
+    modificaFoto(x => { x.cartella = c; });
+    avviso(drv.collegato && fotoCorrente().driveId ? 'Cartella cambiata: sposto la foto su Drive…' : 'Cartella salvata.');
+  }
+  if (f.id === 'g-ftag') {
+    const v = $('#g-tag').value.trim(); if (!v) return;
+    const t = canonico(v);
+    modificaFoto(x => { if (!tagFoto(x).some(y => norm(y) === norm(t))) (x.tag = x.tag || []).push(t); });
+    setTimeout(() => $('#g-tag') && $('#g-tag').focus(), 30);
+  }
+  if (f.id === 'g-fcomm') {
+    const v = $('#g-comm').value.trim(); if (!v) return;
+    const d = new Date();
+    modificaFoto(x => { (x.commenti = x.commenti || []).push({ testo: v, quando: `${iso(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}` }); });
   }
   if (f.id === 'f-ric') {
     const d = $('#r-data').value; if (!d) return;
@@ -599,7 +752,7 @@ const cerca = q => api(API + 'files?' + new URLSearchParams({ q, fields: 'nextPa
 
 /* Cartelle Agenda e Agenda/Giorni: le trova (o le crea se mancano) */
 async function cartella(nome, genitore) {
-  const q = `name='${nome}' and mimeType='application/vnd.google-apps.folder' and trashed=false` + (genitore ? ` and '${genitore}' in parents` : ` and 'me' in owners`);
+  const q = `name='${String(nome).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder' and trashed=false` + (genitore ? ` and '${genitore}' in parents` : ` and 'me' in owners`);
   const r = await cerca(q);
   if (r.files.length) return r.files[0].id;
   const c = await api(API + 'files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -637,7 +790,16 @@ function unisci(locale, remoto) {
   const ids = new Set(locale.voci.map(v => v.id));
   return Object.assign({}, remoto, locale, {
     voci: locale.voci.concat(remoto.voci.filter(v => !ids.has(v.id))),
-    foto: (locale.foto || []).map(x => { const r = (remoto.foto || []).find(f => f.id === x.id); return !x.driveId && r && r.driveId ? Object.assign({}, x, { driveId: r.driveId, nomeFile: r.nomeFile }) : x; })
+    foto: (locale.foto || []).map(x => {
+      const r = (remoto.foto || []).find(f => f.id === x.id);
+      if (!r) return x;
+      const y = Object.assign({}, x);
+      if (!x.driveId && r.driveId) Object.assign(y, { driveId: r.driveId, nomeFile: r.nomeFile, dove: r.dove, descrFirma: r.descrFirma });
+      /* i commenti scritti su dispositivi diversi si sommano */
+      const visti = new Set((x.commenti || []).map(c => c.quando + c.testo));
+      y.commenti = (x.commenti || []).concat((r.commenti || []).filter(c => !visti.has(c.quando + c.testo))).sort((a, b) => a.quando.localeCompare(b.quando));
+      return y;
+    })
       .concat((remoto.foto || []).filter(f => !(locale.foto || []).some(x => x.id === f.id))),
     noteFineGiornata: locale.noteFineGiornata || remoto.noteFineGiornata
   });
@@ -687,6 +849,7 @@ async function sincronizza(aMano) {
     try { localStorage.setItem(CHIAVE, JSON.stringify(dati)); } catch (e) { /* */ }
     /* 1b. Carica gli originali delle foto nuove (personale o Civiltà) e libera il telefono */
     const foto = await caricaFotoInAttesa();
+    try { await aggiornaIndice(); } catch (e) { if (e.message === 'scaduto') throw e; }
     /* 2. Carica ciò che è cambiato sul telefono */
     let inviati = 0;
     for (const k of [...Object.keys(dati.giorni), IMPOSTAZIONI]) {
