@@ -1,4 +1,4 @@
-/* La mia agenda - versione 0.2
+/* La mia agenda - versione 0.3
    Fasi 2-4 della roadmap: pagina del giorno, navigazione, vista settimana,
    post-it con categorie/ambiti/spunte, note di fine giornata, salvataggio sul dispositivo.
    Il formato dei giorni è lo stesso dei file nella cartella Agenda/Giorni su Drive. */
@@ -100,7 +100,7 @@ function feste(d) {
 }
 
 /* ---------- Disegno ---------- */
-const svgTorta = '<svg viewBox="0 0 36 36" aria-hidden="true"><rect x="6" y="17" width="24" height="13" rx="2" fill="#f3b6c8"/><rect x="6" y="17" width="24" height="4" fill="#fff" opacity=".8"/><rect x="4" y="29" width="28" height="3" rx="1.5" fill="#c98a5a"/><rect x="12" y="9" width="2.5" height="8" fill="#3b5b92"/><rect x="21.5" y="9" width="2.5" height="8" fill="#3b5b92"/><ellipse cx="13.2" cy="6.5" rx="1.8" ry="2.8" fill="#f4a261"/><ellipse cx="22.7" cy="6.5" rx="1.8" ry="2.8" fill="#f4a261"/></svg>';
+const svgTorta = '<svg viewBox="0 0 40 40" fill="none" stroke="#d97a93" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5c-6 0-9.5 4.6-9.5 9.8C10.5 21 15 25.5 20 26.5c5-1 9.5-5.5 9.5-11.7C29.5 9.6 26 5 20 5z" fill="rgba(217,122,147,.15)"/><path d="M18.5 26.5l1.5 2 1.5-2"/><path d="M20 28.5c-2 2.5 2 4 0 6.5s1.5 2.5 0 3.5" stroke="#3b5b92"/></svg>'; /* palloncino */
 
 /* Foto del giorno come pila di miniature (fase 7: le miniature saranno salvate a bassissima risoluzione) */
 function pila(g) {
@@ -119,11 +119,10 @@ function pagina(d) {
   const appt = voci.filter(v => v.ora).sort((a, b) => a.ora.localeCompare(b.ora));
   const n = giornoAnno(d);
   return `<section class="page${k === iso(oggi()) ? ' today' : ''}" data-data="${k}" aria-label="${GIORNI[d.getDay()]} ${d.getDate()} ${MESI[d.getMonth()]}">
+    <div class="mg"><span class="day">${d.getDate()}</span><span>${GIORNI[d.getDay()].slice(0, 3)}</span><span>${MESI[d.getMonth()].slice(0, 3)}</span>${k === iso(oggi()) ? '<span class="og">oggi</span>' : ''}</div>
+    <div class="mgb"><b>W${settimanaIso(d)}</b><span>${n}/${giorniAnno(d.getFullYear()) - n}</span></div>
     <div class="head">
-      <div>
-        <div class="l1"><span class="day">${d.getDate()}</span><span class="dn">${GIORNI[d.getDay()]}</span>${s ? `<span class="saint">· ${esc(s.santo)}</span>` : ''}</div>
-        <div class="meta">${MESI[d.getMonth()]} ${d.getFullYear()} · <b>W${settimanaIso(d)}</b> · ${n}/${giorniAnno(d.getFullYear()) - n}</div>
-      </div>
+      <div class="saint">${s ? esc(s.santo) : ''}</div>
       <div class="icons">
         ${fe.length ? `<button class="mini" data-feste="${k}" aria-label="Da festeggiare">${svgTorta}${fe.length > 1 ? `<span class="c">${fe.length}</span>` : ''}</button>` : ''}
         <button class="mini pi${voci.length ? '' : ' empty'}" data-postit="${k}" aria-label="Post-it del giorno, ${daFare} voci da fare">${voci.length ? (daFare > 99 ? '99+' : daFare) : '+'}</button>
