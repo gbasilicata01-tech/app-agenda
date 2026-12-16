@@ -1,4 +1,5 @@
-/* La mia agenda - versione 0.7 (cartelle, tag e commenti sulle foto; ricerca)
+/* La mia agenda - versione 0.8 (promemoria con avviso tramite il calendario "Promemoria agenda" di Google Calendar)
+   0.7: cartelle, tag e commenti sulle foto; ricerca
    0.6: foto sui giorni, miniature nell'agenda, originali su Drive (Associazione su Civiltà 2.0)
    Fasi 2-4 della roadmap: pagina del giorno, navigazione, vista settimana,
    post-it con categorie/ambiti/spunte, note di fine giornata, salvataggio sul dispositivo.
@@ -173,7 +174,7 @@ function apriPostit(k) {
   apri(`<h2>Post-it di ${GIORNI[d.getDay()].toLowerCase()} ${d.getDate()} <button class="btn" data-chiudi>Chiudi</button></h2>
     ${ord.length ? ord.map(([v, i]) => `<div class="it${v.fatto ? ' done' : ''}" style="--c1:${CATEGORIE[v.categoria].colore};--c2:${AMBITI[v.ambito]}">
       <input type="checkbox" id="v-${i}" data-spunta="${k}|${i}"${v.fatto ? ' checked' : ''}>
-      <label for="v-${i}"><span class="k">${CATEGORIE[v.categoria].icona} ${esc(v.categoria)} · ${esc(v.ambito)}${v.ora ? ' · ' + esc(v.ora) : ''}${v.riportatoDa ? ' · riportata' : ''}</span>${esc(v.testo)}${v.importante ? ' <span class="star">★</span>' : ''}</label>
+      <label for="v-${i}"><span class="k">${CATEGORIE[v.categoria].icona} ${esc(v.categoria)} · ${esc(v.ambito)}${v.ora ? ' · ' + esc(v.ora) : ''}${v.riportatoDa ? ' · riportata' : ''}${statoAvviso(k, v)}</span>${esc(v.testo)}${v.importante ? ' <span class="star">★</span>' : ''}</label>
       <button class="x" data-elimina="${k}|${i}" aria-label="Elimina">×</button></div>`).join('') : '<p class="muted">Nessuna voce. Aggiungine una qui sotto.</p>'}
     <form class="form" id="f-voce" data-giorno="${k}">
       <input type="text" id="f-testo" placeholder="Cosa vuoi annotare?" required autocomplete="off">
@@ -183,6 +184,7 @@ function apriPostit(k) {
         <input type="time" id="f-ora" aria-label="Ora (facoltativa)">
       </div>
       <label class="chk"><input type="checkbox" id="f-imp"> Importante</label>
+      <p class="muted" id="f-hint">Un promemoria con l'ora ti avvisa sul telefono 15 minuti prima e all'ora esatta; se è importante, anche il giorno prima.</p>
       <button class="btn main" type="submit">Aggiungi</button>
     </form>`);
   setTimeout(() => $('#f-testo') && $('#f-testo').focus(), 50);
@@ -646,7 +648,13 @@ let tn;
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.dataset.nota) { clearTimeout(tn); const k = t.dataset.nota, v = t.value; tn = setTimeout(() => { giorno(k).noteFineGiornata = v; salva(); }, 400); }
-  if (t.id === 'f-testo') { const c = indovina(t.value); if (c) $('#f-cat').value = c; }
+  if (t.id === 'f-testo') {
+    const c = indovina(t.value); if (c) $('#f-cat').value = c;
+    /* "alle 15", "alle 9.30", "alle 18:45": riempie l'ora se è ancora vuota */
+    const m = t.value.match(/\balle (\d{1,2})(?:[:.](\d{2}))?\b/i);
+    if (m && +m[1] < 24 && (!m[2] || +m[2] < 60) && !$('#f-ora').dataset.mano) $('#f-ora').value = `${pad(+m[1])}:${m[2] || '00'}`;
+  }
+  if (t.id === 'f-ora') t.dataset.mano = t.value ? '1' : '';
   if (t.id === 'f-cart') { cartScelta = t.value; const m = t.closest('.panel').querySelector('p.muted'); if (m) m.textContent = m.textContent.replace(/Agenda\/Foto\/[^.]*\./, `Agenda/Foto/${t.value.trim() ? leggiCartella(t.value).join('/') : 'mese'}.`); }
   if (t.id === 'c-q') { ultimaRicerca = t.value; risultati(); }
 });
@@ -664,6 +672,8 @@ document.addEventListener('submit', e => {
       importante: $('#f-imp').checked, fatto: false, tag: [], progetto: null, creato: ora(), creatoDa: 'app'
     });
     salva(); apriPostit(k);
+    if (cat === 'Promemoria') avviso(!o ? 'Promemoria salvato. Senza ora non arriva l\'avviso.'
+      : drv.collegato ? 'Promemoria salvato: preparo l\'avviso su Google Calendar…' : 'Promemoria salvato. Collega Google (menu ⋯) per ricevere l\'avviso.');
   }
   if (f.id === 'g-fcart') {
     const c = leggiCartella($('#g-cart').value);
@@ -694,7 +704,9 @@ document.addEventListener('submit', e => {
    le ricorrenze in Agenda/impostazioni.json. Il telefono resta la copia di lavoro:
    Drive riceve le modifiche e, all'apertura, restituisce quelle fatte da altri dispositivi. */
 const CLIENT_ID = '210843560071-rkvrj98vac7isdc06v5p6s7sr36i5da7.apps.googleusercontent.com';
-const SCOPE = 'https://www.googleapis.com/auth/drive';
+/* Calendar: solo il permesso più ristretto, l'app vede e modifica soltanto i calendari che crea lei */
+const SCOPE_CAL = 'https://www.googleapis.com/auth/calendar.app.created';
+const SCOPE = 'https://www.googleapis.com/auth/drive ' + SCOPE_CAL;
 const API = 'https://www.googleapis.com/drive/v3/';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
 const CHIAVE_DRIVE = 'agenda.drive';
@@ -717,13 +729,14 @@ function salvaDrv() { try { localStorage.setItem(CHIAVE_DRIVE, JSON.stringify(dr
 /* Impronta di un contenuto, per sapere se è cambiato dall'ultima sincronizzazione */
 function firma(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return String(h); }
 const contenuto = k => k === IMPOSTAZIONI
-  ? JSON.stringify({ ricorrenze: dati.ricorrenze, riporta: dati.impostazioni.riporta })
+  ? JSON.stringify({ ricorrenze: dati.ricorrenze, riporta: dati.impostazioni.riporta, calendario: dati.impostazioni.calendario || null })
   : (JSON.stringify(dati.giorni[k]) || '');
 const vuoto = g => !g || (!g.voci.length && !(g.foto || []).length && !g.noteFineGiornata);
 
 /* Accesso */
 let clientToken = null, attesaToken = null, ultimoTentativo = 0;
-const tokenValido = () => drv.token && drv.scade > Date.now() + 60000;
+/* Un accesso dato prima della versione 0.8 (solo Drive) non vale più: al primo tocco Google chiede anche il permesso per Calendar */
+const tokenValido = () => drv.token && drv.scade > Date.now() + 60000 && drv.scope === SCOPE;
 function chiediToken(prompt) {
   if (!window.google || !google.accounts || !google.accounts.oauth2) return Promise.reject(new Error('Google non è ancora pronto, riprova tra un momento.'));
   if (attesaToken) return attesaToken;
@@ -733,7 +746,9 @@ function chiediToken(prompt) {
       callback: r => {
         attesaToken = null;
         if (r.error) return ko(new Error(r.error));
-        drv.token = r.access_token; drv.scade = Date.now() + (r.expires_in || 3600) * 1000; drv.collegato = true; salvaDrv(); ok();
+        drv.token = r.access_token; drv.scade = Date.now() + (r.expires_in || 3600) * 1000; drv.collegato = true; drv.scope = SCOPE;
+        try { drv.calOk = google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE_CAL); } catch (e) { drv.calOk = true; }
+        salvaDrv(); ok();
       },
       error_callback: e => { attesaToken = null; ko(new Error(e && e.type === 'popup_closed' ? 'Accesso annullato.' : 'Accesso non riuscito.')); }
     });
@@ -805,7 +820,7 @@ function unisci(locale, remoto) {
   });
 }
 
-let inCorso = false, timerSync = null, statoTesto = '', statoCiv = '';
+let inCorso = false, timerSync = null, statoTesto = '', statoCiv = '', statoCal = '';
 function programmaSync() {
   if (!drv.collegato || inCorso) return;
   clearTimeout(timerSync); timerSync = setTimeout(() => sincronizza(false), 3000);
@@ -838,6 +853,8 @@ async function sincronizza(aMano) {
       if (k === IMPOSTAZIONI) {
         if (!localeCambiato || !drv.firme[k]) { dati.ricorrenze = remoto.ricorrenze || []; if ('riporta' in remoto) dati.impostazioni.riporta = remoto.riporta; }
         else { const nomi = new Set(dati.ricorrenze.map(x => x.nome + x.giorno)); dati.ricorrenze = dati.ricorrenze.concat((remoto.ricorrenze || []).filter(x => !nomi.has(x.nome + x.giorno))); }
+        /* il calendario "Promemoria agenda" creato da un altro dispositivo: si usa lo stesso, niente doppioni */
+        if (remoto.calendario && remoto.calendario !== dati.impostazioni.calendario) { dati.impostazioni.calendario = remoto.calendario; drv.eventi = {}; }
       } else {
         const locale = dati.giorni[k];
         dati.giorni[k] = (!locale || !localeCambiato || !drv.firme[k] && vuoto(locale)) ? remoto : unisci(locale, remoto);
@@ -850,6 +867,10 @@ async function sincronizza(aMano) {
     /* 1b. Carica gli originali delle foto nuove (personale o Civiltà) e libera il telefono */
     const foto = await caricaFotoInAttesa();
     try { await aggiornaIndice(); } catch (e) { if (e.message === 'scaduto') throw e; }
+    /* 1c. Promemoria: crea, aggiorna o toglie gli eventi nel calendario "Promemoria agenda" */
+    let avvisi = 0;
+    try { avvisi = await sincronizzaPromemoria(); statoCal = ''; }
+    catch (e) { if (e.message === 'scaduto') throw e; statoCal = 'Avvisi non aggiornati (' + e.message + '), riprovo più tardi.'; salvaDrv(); }
     /* 2. Carica ciò che è cambiato sul telefono */
     let inviati = 0;
     for (const k of [...Object.keys(dati.giorni), IMPOSTAZIONI]) {
@@ -880,13 +901,90 @@ async function sincronizza(aMano) {
     drv.ultima = new Date().toISOString(); salvaDrv();
     statoTesto = '';
     if (cambiati || foto) { if ($('#sheet').hidden) disegna(); }
-    if (aMano) avviso(cambiati || inviati || foto ? `Drive aggiornato: ${inviati} inviati, ${cambiati} ricevuti${foto ? ', ' + foto + ' foto caricate' : ''}${civ ? ', ' + civ + ' a Civiltà 2.0' : ''}.` : 'Drive è già aggiornato.');
+    /* se è aperto il post-it, la campanella "avviso" compare subito */
+    if (avvisi && !$('#sheet').hidden && $('#f-voce')) apriPostit($('#f-voce').dataset.giorno);
+    if (aMano) avviso(cambiati || inviati || foto || avvisi ? `Drive aggiornato: ${inviati} inviati, ${cambiati} ricevuti${foto ? ', ' + foto + ' foto caricate' : ''}${civ ? ', ' + civ + ' a Civiltà 2.0' : ''}${avvisi ? ', ' + avvisi + ' avvisi su Calendar' : ''}.` : 'Drive è già aggiornato.');
     else if (foto) avviso(foto === 1 ? 'Foto salvata su Drive.' : foto + ' foto salvate su Drive.');
+    else if (avvisi) avviso(avvisi === 1 ? 'Avviso pronto su Google Calendar.' : avvisi + ' avvisi pronti su Google Calendar.');
   } catch (e) {
     statoTesto = e.message === 'scaduto' ? 'Accesso scaduto: tocca lo schermo per ricollegare Drive.' : 'Non sono riuscita a sincronizzare: ' + e.message;
     salvaDrv();
     if (aMano) avviso(statoTesto);
   } finally { inCorso = false; segnaDrive(); if (!$('#sheet').hidden && $('#d-stato')) $('#d-stato').outerHTML = statoDrive(); }
+}
+
+/* ---------- Promemoria e avvisi (passo 9) ----------
+   Ogni voce "Promemoria" con l'ora diventa un evento nel calendario "Promemoria agenda"
+   (creato dall'app nel Google Calendar personale). Le notifiche le manda Google Calendar,
+   anche ad app chiusa: 15 minuti prima e all'ora esatta; se la voce è importante, anche il giorno prima.
+   Spuntata o eliminata la voce, l'evento viene tolto. */
+const CAL = 'https://www.googleapis.com/calendar/v3/';
+const NOME_CAL = 'Promemoria agenda';
+const TZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Rome'; } catch (e) { return 'Europe/Rome'; } })();
+/* L'evento ha un nome fisso ricavato dalla voce: così due dispositivi non creano mai lo stesso avviso due volte */
+const idEvento = id => 'ag' + [...String(id)].map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+const inizio = (k, v) => { const [y, m, g] = k.split('-').map(Number), [h, mi] = v.ora.split(':').map(Number); return new Date(y, m - 1, g, h, mi); };
+const statoAvviso = (k, v) => v.categoria !== 'Promemoria' || !v.ora || v.fatto ? ''
+  : drv.eventi && drv.eventi[v.id] ? ' · 🔔 avviso pronto' : inizio(k, v) < new Date() ? '' : drv.collegato ? ' · avviso in preparazione' : ' · senza avviso (collega Google)';
+
+async function cal(url, opz = {}) {
+  const r = await fetch(url, Object.assign({}, opz, { headers: Object.assign({ Authorization: 'Bearer ' + drv.token, 'Content-Type': 'application/json' }, opz.headers || {}) }));
+  if (r.status === 401) { drv.token = null; salvaDrv(); throw new Error('scaduto'); }
+  return { s: r.status, j: await r.json().catch(() => null) };
+}
+function promemoriaVoluti() {
+  const m = new Map();
+  for (const k of Object.keys(dati.giorni)) for (const v of dati.giorni[k].voci)
+    if (v.categoria === 'Promemoria' && v.ora && !v.fatto) m.set(v.id, [k, v]);
+  return m;
+}
+function corpoEvento(k, v) {
+  const a = inizio(k, v), b = new Date(a.getTime() + 30 * 60000);
+  const t = d => `${iso(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+  return { summary: v.testo,
+    description: `Dall'agenda · ${v.ambito}${v.importante ? ' · importante' : ''}`,
+    start: { dateTime: t(a), timeZone: TZ }, end: { dateTime: t(b), timeZone: TZ },
+    transparency: 'transparent', status: 'confirmed',
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 15 }, { method: 'popup', minutes: 0 }]
+      .concat(v.importante ? [{ method: 'popup', minutes: 1440 }] : []) },
+    extendedProperties: { private: { agendaId: v.id } } };
+}
+/* Il calendario "Promemoria agenda": se non c'è ancora lo crea (una volta sola, poi l'indirizzo va in impostazioni.json) */
+async function calendario() {
+  if (dati.impostazioni.calendario) return dati.impostazioni.calendario;
+  const r = await cal(CAL + 'calendars', { method: 'POST', body: JSON.stringify({ summary: NOME_CAL, description: 'Promemoria creati dall\'app agenda', timeZone: TZ }) });
+  if (r.s >= 300 || !r.j) throw new Error('Calendar ha risposto ' + r.s);
+  dati.impostazioni.calendario = r.j.id; drv.eventi = {};
+  try { localStorage.setItem(CHIAVE, JSON.stringify(dati)); } catch (e) { /* */ }
+  return r.j.id;
+}
+async function sincronizzaPromemoria() {
+  if (drv.calOk === false) throw new Error('manca il permesso per Calendar: scollega e ricollega Google');
+  drv.eventi = drv.eventi || {};
+  const voluti = promemoriaVoluti();
+  /* nuovi o cambiati (quelli già passati e mai creati si lasciano stare) */
+  const daFare = [...voluti].filter(([id, [k, v]]) => drv.eventi[id] !== firma(JSON.stringify(corpoEvento(k, v))) && (drv.eventi[id] || inizio(k, v) > new Date()));
+  /* voci spuntate o eliminate */
+  const daTogliere = Object.keys(drv.eventi).filter(id => !voluti.has(id));
+  if (!daFare.length && !daTogliere.length) return 0;
+  const c = encodeURIComponent(await calendario()), base = CAL + 'calendars/' + c + '/events';
+  const sparito = () => { dati.impostazioni.calendario = null; drv.eventi = {}; salvaDrv(); programmaSync(); return new Error('il calendario «' + NOME_CAL + '» non c\'è più, lo ricreo'); };
+  let n = 0;
+  for (const [id, [k, v]] of daFare) {
+    const corpo = corpoEvento(k, v), eid = idEvento(id);
+    let r = await cal(base, { method: 'POST', body: JSON.stringify(Object.assign({ id: eid }, corpo)) });
+    if (r.s === 409) r = await cal(base + '/' + eid, { method: 'PUT', body: JSON.stringify(corpo) }); /* esiste già (altro dispositivo o voce ripresa) */
+    if (r.s === 404) throw sparito();
+    if (r.s >= 300) throw new Error('Calendar ha risposto ' + r.s);
+    drv.eventi[id] = firma(JSON.stringify(corpo)); n++;
+  }
+  for (const id of daTogliere) {
+    const r = await cal(base + '/' + idEvento(id), { method: 'DELETE' });
+    if (r.s >= 300 && r.s !== 404 && r.s !== 410) throw new Error('Calendar ha risposto ' + r.s);
+    delete drv.eventi[id];
+  }
+  salvaDrv();
+  return n;
 }
 
 async function collegaDrive() {
@@ -906,9 +1004,10 @@ function scollegaDrive() {
 
 function statoDrive() {
   if (!drv.collegato) return `<div id="d-stato"><p class="muted">Collega l'agenda al tuo Drive: i giorni verranno salvati nella cartella Agenda/Giorni e li ritroverai su ogni dispositivo.</p>
-    <button class="btn main" id="d-collega">Collega Google Drive</button></div>`;
+    <button class="btn main" id="d-collega">Collega Google (Drive e Calendar)</button></div>`;
   const quando = drv.ultima ? new Date(drv.ultima).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'mai';
-  return `<div id="d-stato"><p class="muted">Collegato${drv.email ? ' a ' + esc(drv.email) : ''}. Ultima sincronizzazione: ${quando}.<br>Le voci «Associazione» vanno anche a Civiltà 2.0.${statoTesto ? '<br>' + esc(statoTesto) : ''}${statoCiv ? '<br>' + esc(statoCiv) : ''}</p>
+  const nAvvisi = Object.keys(drv.eventi || {}).length;
+  return `<div id="d-stato"><p class="muted">Collegato${drv.email ? ' a ' + esc(drv.email) : ''}. Ultima sincronizzazione: ${quando}.<br>Le voci «Associazione» vanno anche a Civiltà 2.0.<br>Promemoria: gli avvisi arrivano dal calendario «${NOME_CAL}» di Google Calendar${nAvvisi ? ` (${nAvvisi} ${nAvvisi === 1 ? 'avviso attivo' : 'avvisi attivi'})` : ''}.${statoTesto ? '<br>' + esc(statoTesto) : ''}${statoCiv ? '<br>' + esc(statoCiv) : ''}${statoCal ? '<br>' + esc(statoCal) : ''}</p>
     <div class="row"><button class="btn main" id="d-sync">Sincronizza ora</button><button class="btn" id="d-scollega">Scollega</button></div></div>`;
 }
 /* Un puntino sul pulsante ⋯: verde se tutto a posto, arancione se serve ricollegarsi */
