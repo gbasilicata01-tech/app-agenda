@@ -1,4 +1,5 @@
-/* La mia agenda - versione 0.8.2 (0.8.2: ogni voce con l'orario - nota, cosa da fare o promemoria - ha l'avviso su Calendar; fotocamera in basso accanto a Claude)
+/* La mia agenda - versione 0.9 (0.9: compleanni da Google Contatti e onomastici calcolati col santo del giorno)
+   0.8.2 (0.8.2: ogni voce con l'orario - nota, cosa da fare o promemoria - ha l'avviso su Calendar; fotocamera in basso accanto a Claude)
    0.8.1 (promemoria con avviso tramite il calendario "Promemoria agenda" di Google Calendar; 0.8.1: niente calendari doppi)
    0.7: cartelle, tag e commenti sulle foto; ricerca
    0.6: foto sui giorni, miniature nell'agenda, originali su Drive (Associazione su Civiltà 2.0)
@@ -94,13 +95,40 @@ const passa = a => filtro === 'all' || a === filtro;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = s => document.querySelector(s);
 
-/* Ricorrenze di un giorno: compleanni, onomastici, anniversari inseriti a mano */
+/* Ricorrenze di un giorno: quelle inserite a mano, più (dalla 0.9) i compleanni presi da Google Contatti
+   e gli onomastici dei contatti calcolati col santo del giorno. Niente doppioni con quelle a mano. */
+const CHIAVE_CONTATTI = 'agenda.contatti';
+let contatti = (() => { try { return JSON.parse(localStorage.getItem(CHIAVE_CONTATTI)) || { quando: '', lista: [] }; } catch (e) { return { quando: '', lista: [] }; } })();
+/* Chi è nato il 29 febbraio, negli anni non bisestili si festeggia il 28 */
+const cadeOggi = (giorno, d, mg) => giorno === mg || (giorno === '02-29' && mg === '02-28' && giorniAnno(d.getFullYear()) === 365);
+const nomiSanto = mg => ((santi[mg] && santi[mg].nomi) || []).map(n => norm(n));
+let tuttiINomi = null;
+/* Il nome per l'onomastico: il nome di battesimo intero (es. "Maria Grazia");
+   se nel calendario non c'è, si usa la prima parola (es. "Maria") */
+function nomeOnomastico(c) {
+  if (!tuttiINomi) { if (!Object.keys(santi).length) return ''; tuttiINomi = new Set(Object.keys(santi).filter(k => k !== '_nota').flatMap(k => nomiSanto(k))); }
+  const n = norm(c.nomeProprio);
+  return tuttiINomi.has(n) ? n : n.split(' ')[0];
+}
 function feste(d) {
   const mg = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  return dati.ricorrenze.filter(r => r.giorno === mg).map(r => {
-    const anni = r.anno ? d.getFullYear() - r.anno : 0;
-    return { tipo: r.tipo, testo: r.nome + (anni > 0 && r.tipo !== 'Onomastico' ? ` (${anni} anni)` : '') };
+  const r = dati.ricorrenze.filter(x => cadeOggi(x.giorno, d, mg)).map(x => {
+    const anni = x.anno ? d.getFullYear() - x.anno : 0;
+    return { tipo: x.tipo, nome: x.nome, testo: x.nome + (anni > 0 && x.tipo !== 'Onomastico' ? ` (${anni} anni)` : '') };
   });
+  const gia = (tipo, nome) => r.some(x => x.tipo === tipo && norm(x.nome) === norm(nome));
+  for (const c of contatti.lista) {
+    if (c.giorno && cadeOggi(c.giorno, d, mg) && !gia('Compleanno', c.nome)) {
+      const anni = c.anno ? d.getFullYear() - c.anno : 0;
+      r.push({ tipo: 'Compleanno', nome: c.nome, testo: c.nome + (anni > 0 ? ` (${anni} anni)` : ''), contatti: true });
+    }
+  }
+  const santo = nomiSanto(mg);
+  if (santo.length) for (const c of contatti.lista) {
+    const n = c.nomeProprio && nomeOnomastico(c);
+    if (n && santo.includes(n) && !gia('Onomastico', c.nome)) r.push({ tipo: 'Onomastico', nome: c.nome, testo: c.nome, contatti: true });
+  }
+  return r;
 }
 
 /* ---------- Disegno ---------- */
@@ -202,7 +230,7 @@ function indovina(t) {
 function apriFeste(k) {
   const d = daIso(k);
   apri(`<h2>Da festeggiare <button class="btn" data-chiudi>Chiudi</button></h2>
-    ${feste(d).map(f => `<div class="fe"><span><span class="k">${esc(f.tipo)}</span>${esc(f.testo)}</span></div>`).join('')}`);
+    ${feste(d).map(f => `<div class="fe"><span><span class="k">${esc(f.tipo)}${f.contatti ? ' · da Google Contatti' : ''}</span>${esc(f.testo)}</span></div>`).join('')}`);
 }
 
 function apriMenu() {
@@ -212,7 +240,8 @@ function apriMenu() {
     <div class="filters" role="group" aria-label="Filtro ambiti">${['all', ...Object.keys(AMBITI)].map(f =>
       `<button class="btn${f === 'all' ? '' : ' f-' + f.slice(0, 3).toLowerCase().replace('pri', 'priv')}" data-f="${f}" aria-pressed="${filtro === f}">${f === 'all' ? 'Tutto' : f}</button>`).join('')}</div>
     <h3>Ricorrenze (compleanni, onomastici, anniversari)</h3>
-    <p class="muted">Per ora si inseriscono a mano. Più avanti arriveranno da Google Contatti.</p>
+    ${statoContatti()}
+    <p class="muted">Qui sotto quelle inserite a mano (per chi non è in rubrica o per gli anniversari).</p>
     ${r.map(([x, i]) => `<div class="fe"><span><span class="k">${esc(x.tipo)} · ${x.giorno.split('-').reverse().join('/')}${x.anno ? '/' + x.anno : ''}</span>${esc(x.nome)}</span><button class="x btn" data-togli="${i}" aria-label="Elimina">×</button></div>`).join('') || '<p class="muted">Nessuna ricorrenza.</p>'}
     <form class="form" id="f-ric">
       <input type="text" id="r-nome" placeholder="Nome" required autocomplete="off">
@@ -619,6 +648,7 @@ document.addEventListener('click', e => {
   if ((el = t.closest('[data-togli]'))) { dati.ricorrenze.splice(+el.dataset.togli, 1); salva(); apriMenu(); return; }
   if (t.id === 'd-collega') { collegaDrive(); return; }
   if (t.id === 'd-sync') { sincronizza(true); return; }
+  if (t.id === 'c-aggiorna') { aggiornaContattiAMano(); return; }
   if (t.id === 'd-scollega') { scollegaDrive(); return; }
   if (t.id === 's-esporta') {
     const a = document.createElement('a');
@@ -707,7 +737,9 @@ document.addEventListener('submit', e => {
 const CLIENT_ID = '210843560071-rkvrj98vac7isdc06v5p6s7sr36i5da7.apps.googleusercontent.com';
 /* Calendar: solo il permesso più ristretto, l'app vede e modifica soltanto i calendari che crea lei */
 const SCOPE_CAL = 'https://www.googleapis.com/auth/calendar.app.created';
-const SCOPE = 'https://www.googleapis.com/auth/drive ' + SCOPE_CAL;
+/* Contatti: sola lettura, l'app non può modificare né cancellare niente nella rubrica (dalla 0.9) */
+const SCOPE_CONT = 'https://www.googleapis.com/auth/contacts.readonly';
+const SCOPE = 'https://www.googleapis.com/auth/drive ' + SCOPE_CAL + ' ' + SCOPE_CONT;
 const API = 'https://www.googleapis.com/drive/v3/';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
 const CHIAVE_DRIVE = 'agenda.drive';
@@ -749,6 +781,7 @@ function chiediToken(prompt) {
         if (r.error) return ko(new Error(r.error));
         drv.token = r.access_token; drv.scade = Date.now() + (r.expires_in || 3600) * 1000; drv.collegato = true; drv.scope = SCOPE;
         try { drv.calOk = google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE_CAL); } catch (e) { drv.calOk = true; }
+        try { drv.contOk = google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE_CONT); } catch (e) { drv.contOk = true; }
         salvaDrv(); ok();
       },
       error_callback: e => { attesaToken = null; ko(new Error(e && e.type === 'popup_closed' ? 'Accesso annullato.' : 'Accesso non riuscito.')); }
@@ -821,7 +854,7 @@ function unisci(locale, remoto) {
   });
 }
 
-let inCorso = false, timerSync = null, statoTesto = '', statoCiv = '', statoCal = '';
+let inCorso = false, timerSync = null, statoTesto = '', statoCiv = '', statoCal = '', statoCont = '';
 function programmaSync() {
   if (!drv.collegato || inCorso) return;
   clearTimeout(timerSync); timerSync = setTimeout(() => sincronizza(false), 3000);
@@ -878,6 +911,10 @@ async function sincronizza(aMano) {
     let avvisi = 0;
     try { avvisi = await sincronizzaPromemoria(); statoCal = ''; }
     catch (e) { if (e.message === 'scaduto') throw e; statoCal = 'Avvisi non aggiornati (' + e.message + '), riprovo più tardi.'; salvaDrv(); }
+    /* 1d. Compleanni da Google Contatti (al massimo ogni 12 ore, oppure con "Sincronizza ora") */
+    let nuoviCont = false;
+    try { nuoviCont = await aggiornaContatti(aMano); }
+    catch (e) { if (e.message === 'scaduto') throw e; statoCont = 'Contatti non letti (' + e.message + ').'; }
     /* 2. Carica ciò che è cambiato sul telefono */
     let inviati = 0;
     for (const k of [...Object.keys(dati.giorni), IMPOSTAZIONI]) {
@@ -907,7 +944,7 @@ async function sincronizza(aMano) {
     if (civ) statoCiv = '';
     drv.ultima = new Date().toISOString(); salvaDrv();
     statoTesto = '';
-    if (cambiati || foto) { if ($('#sheet').hidden) disegna(); }
+    if (cambiati || foto || nuoviCont) { if ($('#sheet').hidden) disegna(); }
     /* se è aperto il post-it, la campanella "avviso" compare subito */
     if (avvisi && !$('#sheet').hidden && $('#f-voce')) apriPostit($('#f-voce').dataset.giorno);
     if (aMano) avviso(cambiati || inviati || foto || avvisi ? `Drive aggiornato: ${inviati} inviati, ${cambiati} ricevuti${foto ? ', ' + foto + ' foto caricate' : ''}${civ ? ', ' + civ + ' a Civiltà 2.0' : ''}${avvisi ? ', ' + avvisi + ' avvisi su Calendar' : ''}.` : 'Drive è già aggiornato.');
@@ -1009,6 +1046,56 @@ async function sincronizzaPromemoria() {
   return n;
 }
 
+/* ---------- Compleanni e onomastici da Google Contatti (passo 10) ----------
+   L'app legge (solo lettura) nome e data di nascita dei contatti dell'account personale.
+   L'elenco resta sul dispositivo e si rilegge da Google al massimo ogni 12 ore:
+   nella rubrica non viene mai scritto niente, e su Drive non viene copiato. */
+const PEOPLE = 'https://people.googleapis.com/v1/people/me/connections?';
+async function aggiornaContatti(forza) {
+  if (drv.contOk === false) { statoCont = 'Manca il permesso per i Contatti: scollega e ricollega Google.'; return false; }
+  if (!forza && contatti.quando && Date.now() - new Date(contatti.quando) < 12 * 3600e3) return false;
+  const lista = [];
+  let pagina = '';
+  do {
+    const r = await fetch(PEOPLE + new URLSearchParams({ personFields: 'names,birthdays', pageSize: '1000', sortOrder: 'FIRST_NAME_ASCENDING', pageToken: pagina }),
+      { headers: { Authorization: 'Bearer ' + drv.token } });
+    if (r.status === 401) { drv.token = null; salvaDrv(); throw new Error('scaduto'); }
+    if (r.status === 403) throw new Error('permesso negato: controlla la People API e il permesso contacts.readonly');
+    if (!r.ok) throw new Error('Google Contatti ha risposto ' + r.status);
+    const j = await r.json();
+    for (const p of j.connections || []) {
+      const n = (p.names || [])[0];
+      if (!n || !(n.displayName || n.givenName)) continue;
+      const b = (p.birthdays || []).map(x => x.date).find(x => x && x.month && x.day);
+      lista.push({ id: p.resourceName, nome: n.displayName || n.givenName, nomeProprio: n.givenName || '',
+        giorno: b ? `${pad(b.month)}-${pad(b.day)}` : '', anno: b && b.year ? b.year : null });
+    }
+    pagina = j.nextPageToken || '';
+  } while (pagina);
+  const prima = JSON.stringify(contatti.lista);
+  contatti = { quando: new Date().toISOString(), lista };
+  try { localStorage.setItem(CHIAVE_CONTATTI, JSON.stringify(contatti)); } catch (e) { /* */ }
+  statoCont = '';
+  return prima !== JSON.stringify(lista);
+}
+async function aggiornaContattiAMano() {
+  if (!drv.collegato) { avviso('Prima collega Google (in fondo a questo menu).'); return; }
+  try {
+    if (!tokenValido()) await chiediToken('');
+    await aggiornaContatti(true);
+    const n = contatti.lista.filter(c => c.giorno).length;
+    avviso(`Contatti letti: ${contatti.lista.length}, di cui ${n} con il compleanno.`);
+  } catch (e) { statoCont = e.message === 'scaduto' ? 'Accesso scaduto, riprova.' : 'Contatti non letti (' + e.message + ').'; avviso(statoCont); }
+  apriMenu(); disegna();
+}
+function statoContatti() {
+  if (!drv.collegato) return '<p class="muted">Collegando Google (in fondo a questo menu) arrivano da soli i compleanni di Google Contatti e gli onomastici dei contatti.</p>';
+  const n = contatti.lista.length, b = contatti.lista.filter(c => c.giorno).length;
+  const quando = contatti.quando ? new Date(contatti.quando).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  return `<div id="c-stato"><p class="muted">${n ? `Da Google Contatti: ${n} contatti, ${b} con il compleanno (letti il ${quando}). Gli onomastici si calcolano dal santo del giorno.` : 'Google Contatti non ancora letti.'}${statoCont ? '<br>' + esc(statoCont) : ''}</p>
+    <button class="btn" id="c-aggiorna">Aggiorna dai Contatti</button></div>`;
+}
+
 async function collegaDrive() {
   try {
     await chiediToken('consent');
@@ -1026,7 +1113,7 @@ function scollegaDrive() {
 
 function statoDrive() {
   if (!drv.collegato) return `<div id="d-stato"><p class="muted">Collega l'agenda al tuo Drive: i giorni verranno salvati nella cartella Agenda/Giorni e li ritroverai su ogni dispositivo.</p>
-    <button class="btn main" id="d-collega">Collega Google (Drive e Calendar)</button></div>`;
+    <button class="btn main" id="d-collega">Collega Google (Drive, Calendar e Contatti)</button></div>`;
   const quando = drv.ultima ? new Date(drv.ultima).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'mai';
   const nAvvisi = Object.keys(drv.eventi || {}).length;
   return `<div id="d-stato"><p class="muted">Collegato${drv.email ? ' a ' + esc(drv.email) : ''}. Ultima sincronizzazione: ${quando}.<br>Le voci «Associazione» vanno anche a Civiltà 2.0.<br>Promemoria: gli avvisi arrivano dal calendario «${NOME_CAL}» di Google Calendar${nAvvisi ? ` (${nAvvisi} ${nAvvisi === 1 ? 'avviso attivo' : 'avvisi attivi'})` : ''}.${statoTesto ? '<br>' + esc(statoTesto) : ''}${statoCiv ? '<br>' + esc(statoCiv) : ''}${statoCal ? '<br>' + esc(statoCal) : ''}</p>
