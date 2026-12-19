@@ -1,4 +1,5 @@
-/* La mia agenda - versione 0.15 (0.15: rifiniture grafiche: testi più grandi, pulsanti tutti in basso con Nio a destra, intestazione dell'ora)
+/* La mia agenda - versione 0.16 (0.16: foto ricevute da WhatsApp e dalle altre app con «Condividi», sul giorno scelto)
+   0.15 (0.15: rifiniture grafiche: testi più grandi, pulsanti tutti in basso con Nio a destra, intestazione dell'ora)
    0.14 (0.14: casella «In arrivo» di Claude su Drive e bollina con le voci nuove arrivate da Claude)
    0.13 (0.13: pulsanti Leggera/Originale leggibili; cartella, tag e commento delle foto detti a Nio)
    0.12 (0.12: invio di foto e commenti con WhatsApp, mail e le altre app, dalla galleria, dal pannello Foto e a voce con Nio)
@@ -355,8 +356,10 @@ function apriFoto(k) {
     ${datalist()}`);
 }
 
-async function aggiungiFoto(k, files) {
-  const amb = ambitoFoto || (filtro === 'all' ? 'Privato' : filtro), cart = leggiCartella(cartScelta);
+async function aggiungiFoto(k, files, opz = {}) {
+  /* opz (0.16, foto ricevute con «Condividi»): ambito, cartella, tag e commento scelti nel riquadro */
+  const amb = opz.ambito || ambitoFoto || (filtro === 'all' ? 'Privato' : filtro), cart = leggiCartella(opz.cartella != null ? opz.cartella : cartScelta);
+  const tagN = opz.tag || prossime.tag, comm = opz.commento != null ? opz.commento : prossime.commento;
   let n = 0;
   for (const file of files) {
     try {
@@ -367,13 +370,84 @@ async function aggiungiFoto(k, files) {
       giorno(k).foto = giorno(k).foto || [];
       giorno(k).foto.push({ id, ambito: amb, miniatura: mini, scattata: `${iso(t)}T${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`,
         aggiunta: ora(), tipo: file.type || 'image/jpeg', nomeFile: null, driveId: null, drive: amb === 'Associazione' ? 'Civiltà 2.0' : 'personale',
-        cartella: cart, tag: prossime.tag.map(canonico), commenti: prossime.commento ? [{ testo: prossime.commento, quando: ora() }] : [] });
+        cartella: cart, tag: tagN.map(canonico), commenti: comm ? [{ testo: comm, quando: ora() }] : [] });
       n++;
     } catch (e) { avviso(e.message === 'Questa immagine non si apre.' ? e.message : 'Non riesco a tenere la foto sul telefono.'); }
   }
-  if (n && (prossime.tag.length || prossime.commento)) prossime = { tag: [], commento: '' }; /* tag e commento detti a Nio valgono per uno scatto */
+  if (n && !opz.ambito && (prossime.tag.length || prossime.commento)) prossime = { tag: [], commento: '' }; /* tag e commento detti a Nio valgono per uno scatto */
   if (n) { salva(); avviso(`${n === 1 ? 'Foto aggiunta' : n + ' foto aggiunte'}${drv.collegato ? ': la carico su Drive…' : '. Collega Drive per salvare gli originali.'}`); }
-  apriFoto(k);
+  if (!opz.ambito) apriFoto(k);
+  return n;
+}
+
+/* ---------- Foto ricevute con «Condividi» (0.16) ----------
+   Su Android, da WhatsApp (o dalla Galleria) si tocca «Condividi» → «Agenda».
+   sw.js riceve le foto, le tiene da parte nella memoria «condivise» e apre l'agenda;
+   qui compare il riquadro «Foto ricevute»: giorno (di solito oggi), ambito, cartella, tag, commento.
+   Poi le foto seguono la strada solita: miniatura nell'agenda, originale su Drive. */
+let ricevute = null;
+async function leggiCondivise() {
+  const files = []; let testo = '';
+  try {
+    const c = await caches.open('condivise');
+    const chiavi = (await c.keys()).sort((a, b) => a.url.localeCompare(b.url));
+    for (const r of chiavi) {
+      const res = await c.match(r);
+      if (!res) continue;
+      if (r.url.endsWith('/testo')) { testo = (await res.text()).trim(); continue; }
+      const b = await res.blob();
+      files.push(new File([b], decodeURIComponent(res.headers.get('X-Nome') || 'foto.jpg'), { type: b.type || 'image/jpeg', lastModified: Date.now() }));
+    }
+  } catch (e) { /* niente foto in attesa */ }
+  return { files, testo };
+}
+async function svuotaCondivise() { try { await caches.delete('condivise'); } catch (e) { /* pazienza */ } }
+async function controllaCondivise() {
+  if (/[?&]condivise=/.test(location.search)) history.replaceState(null, '', location.pathname);
+  if (!('caches' in window)) return;
+  const { files, testo } = await leggiCondivise();
+  if (!files.length) { if (testo) await svuotaCondivise(); return; }
+  ricevute = { files, testo, urls: files.map(f => URL.createObjectURL(f)), ambito: filtro === 'all' ? 'Privato' : filtro };
+  apriRicevute();
+}
+const nomeGiorno = k => { const d = daIso(k); return k === iso(oggi()) ? 'oggi' : `${GIORNI[d.getDay()].toLowerCase()} ${d.getDate()}/${d.getMonth() + 1}`; };
+function testoDestinazione() {
+  const r = ricevute, cart = $('#ric-cart') ? $('#ric-cart').value : '';
+  return `${r.ambito === 'Associazione' ? 'Gli originali andranno sul Drive di Civiltà 2.0' : 'Gli originali andranno sul tuo Drive'}, in Agenda/Foto/${cart.trim() ? leggiCartella(cart).join('/') : 'mese'}. Nell'agenda resta solo una miniatura.`;
+}
+function apriRicevute() {
+  const r = ricevute, k = iso(oggi());
+  apri(`<h2>Foto ricevute (${r.files.length}) <button class="btn" data-ric-annulla>Annulla</button></h2>
+    <div class="thumbs">${r.urls.map(u => `<button type="button" tabindex="-1"><img src="${u}" alt=""></button>`).join('')}</div>
+    <div class="form" style="margin:0;padding:0;border:0">
+      <h3>Giorno: <span id="ric-quando">${nomeGiorno(k)}</span></h3>
+      <input type="date" id="ric-giorno" value="${k}" aria-label="Giorno dove mettere le foto">
+    </div>
+    <h3>Ambito</h3>
+    <div class="filters" role="group" aria-label="Ambito">${Object.keys(AMBITI).map(a =>
+      `<button class="btn f-${a.slice(0, 3).toLowerCase().replace('pri', 'priv')}" data-ric-amb="${a}" aria-pressed="${a === r.ambito}">${a}</button>`).join('')}</div>
+    <div class="form" style="margin:0;padding:0;border:0">
+      <h3>Cartella (facoltativa)</h3>
+      <input type="text" id="ric-cart" list="l-cart" placeholder="Es. Manga / festa" autocomplete="off">
+      <h3>Tag (facoltativi, separati da virgola)</h3>
+      <input type="text" id="ric-tag" placeholder="Es. bambini, festa" autocomplete="off">
+      <h3>Commento (facoltativo)</h3>
+      <input type="text" id="ric-comm" value="${esc(r.testo)}" autocomplete="off">
+    </div>
+    <p class="muted" id="ric-dove">${esc(testoDestinazione())}</p>
+    <div class="row"><button class="btn main" data-ric-salva>Salva</button></div>
+    ${datalist()}`);
+}
+function finisciRicevute() { if (ricevute) ricevute.urls.forEach(u => URL.revokeObjectURL(u)); ricevute = null; }
+async function salvaRicevute(btn) {
+  const r = ricevute; if (!r) return;
+  btn.disabled = true; btn.textContent = 'Salvo…';
+  const k = /^\d{4}-\d{2}-\d{2}$/.test($('#ric-giorno').value) ? $('#ric-giorno').value : iso(oggi());
+  const tag = $('#ric-tag').value.split(',').map(x => x.trim()).filter(Boolean);
+  const n = await aggiungiFoto(k, r.files, { ambito: r.ambito, cartella: $('#ric-cart').value, tag, commento: $('#ric-comm').value.trim() });
+  if (!n) { btn.disabled = false; btn.textContent = 'Salva'; return; }
+  await svuotaCondivise(); finisciRicevute(); chiudi();
+  vista = 'giorno'; vai(daIso(k));
 }
 
 /* Galleria a schermo intero, con cartella, tag e commenti sotto la foto */
@@ -789,6 +863,14 @@ document.addEventListener('click', e => {
   if ((el = t.closest('[data-foto]'))) return apriFoto(el.dataset.foto);
   if ((el = t.closest('[data-galleria]'))) return apriGalleria(el.dataset.galleria, -1);
   if ((el = t.closest('[data-vedi]'))) { const [k, i] = el.dataset.vedi.split('|'); return apriGalleria(k, +i); }
+  /* 0.16: riquadro «Foto ricevute» */
+  if ((el = t.closest('[data-ric-amb]')) && ricevute) {
+    ricevute.ambito = el.dataset.ricAmb;
+    el.parentNode.querySelectorAll('[data-ric-amb]').forEach(b => b.setAttribute('aria-pressed', b === el));
+    $('#ric-dove').textContent = testoDestinazione(); return;
+  }
+  if ((el = t.closest('[data-ric-salva]'))) return salvaRicevute(el);
+  if (t.closest('[data-ric-annulla]')) { svuotaCondivise(); finisciRicevute(); chiudi(); return avviso('Foto ricevute non salvate.'); }
   if ((el = t.closest('[data-ambfoto]'))) { const [k, a] = el.dataset.ambfoto.split('|'); ambitoFoto = a; return apriFoto(k); }
   if ((el = t.closest('[data-cercatag]'))) { ultimaRicerca = el.dataset.cercatag; $('#c-q').value = ultimaRicerca; return risultati(); }
   if ((el = t.closest('[data-risultato]'))) {
@@ -874,6 +956,8 @@ document.addEventListener('input', e => {
   if (t.id === 'f-ora') t.dataset.mano = t.value ? '1' : '';
   if (t.id === 'f-cart') { cartScelta = t.value; const m = t.closest('.panel').querySelector('p.muted'); if (m) m.textContent = m.textContent.replace(/Agenda\/Foto\/[^.]*\./, `Agenda/Foto/${t.value.trim() ? leggiCartella(t.value).join('/') : 'mese'}.`); }
   if (t.id === 'c-q') { ultimaRicerca = t.value; risultati(); }
+  if (t.id === 'ric-cart' && ricevute) $('#ric-dove').textContent = testoDestinazione();
+  if (t.id === 'ric-giorno' && /^\d{4}-\d{2}-\d{2}$/.test(t.value)) $('#ric-quando').textContent = nomeGiorno(t.value);
 });
 
 document.addEventListener('submit', e => {
@@ -1506,6 +1590,7 @@ window.addEventListener('load', () => { segnaDrive(); if (drv.collegato && token
 /* ---------- Avvio ---------- */
 riporta();
 disegna();
+controllaCondivise();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
