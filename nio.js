@@ -1,4 +1,6 @@
-/* Nio - l'assistente vocale dell'agenda, versione 0.12
+/* Nio - l'assistente vocale dell'agenda, versione 0.13
+ 0.13: archiviare le foto a voce: «foto nella cartella Manga, tag festa, commento prova» (ultima foto del giorno),
+ «fai una foto nella cartella Manga, tag festa» (vale per lo scatto che stai per fare).
  0.12: aspetta le pause (si chiude dopo 4 secondi di silenzio o con «Ho finito»); invio di foto e commenti
  a voce («manda la foto a Rosa su WhatsApp») tramite il menu Condividi del telefono (passo 12).
  0.11: prima versione (frasi fisse e registro implementazione).
@@ -14,7 +16,7 @@
  Il giorno del Protocollo Friday basterà assegnare Nio.friday = async frase => azione (un assistente vero):
  Nio gli passerà le frasi che le regole non riconoscono, senza toccare il resto dell'app.
  Un'azione è un oggetto { tipo, ... } con tipo fra: voce, appunto, foto, inviafoto, cerca, vai, settimana, leggi,
- whatsapp, mail, chiama, claude, annulla. */
+ whatsapp, mail, chiama, claude, annulla, archivia. */
 (() => {
 'use strict';
 
@@ -179,9 +181,25 @@ function regole(frase) {
     }
     return { tipo: 'appunto', testo: 'appunto ' + resto.trim(), ambito };
   }
-  /* Foto: «fai una foto», «scatta una foto per l'associazione», «apri la fotocamera» */
+  /* Archiviare (0.13): «foto nella cartella Manga, tag festa, commento prova», «metti la foto di ieri nella cartella Manga»,
+     «aggiungi il tag festa alla foto», «commenta la foto: bellissima», «tutte le foto di oggi nella cartella Manga» */
+  if (!/\b(?:fai|scatta|fammi|prendi|scattare|fare)\s+(?:una\s+|la\s+|delle\s+)?(?:foto|fotografi[ae])\b|fotocamera/i.test(f)
+    && /\b(?:foto|fotografi[ae]|immagin[ei])\b/i.test(f)
+    && /^(?:(?:archivia|archiviare|metti|mettere|sposta|spostare|salva|salvare|aggiungi|aggiungere|sistema|sistemare|commenta|commentare)\b|(?:la\s+|l'\s*|le\s+|tutte\s+le\s+|questa\s+|ultima\s+)?(?:ultima\s+)?(?:foto|fotografi[ae]|immagin[ei])\b)/i.test(f)) {
+    const ar = archivio(f.replace(/^(?:commenta|commentare)\s+(?:la\s+|l'\s*|le\s+|tutte\s+le\s+)?(?:ultima\s+)?(?:foto|fotografi[ae])\b([^:]*):?/i, (x, y) => (/^\s*$/.test(y) ? 'foto' : 'foto' + y) + ' commento '));
+    if (ar) {
+      const dove = ar.prima + ' ' + ar.coda;
+      const tutte = /\b(?:tutte|le foto|alle foto|sulle foto|delle foto|queste foto|fotografie|immagini)\b/i.test(dove);
+      const a = analizza(dove.replace(/\b(?:foto|fotografi[ae]|immagin[ei])\b/gi, ' ').trim() || 'x');
+      let data = a.dataDetta ? a.data : null;
+      if (data && data > iso(oggi())) { const d = daIso(data); data = iso(new Date(d.getFullYear() - 1, d.getMonth(), d.getDate())); }
+      return { tipo: 'archivia', tutte, data, cartella: ar.cartella, tag: ar.tag, commento: ar.commento };
+    }
+  }
+  /* Foto: «fai una foto», «scatta una foto per l'associazione», «apri la fotocamera»;
+     dalla 0.13 anche «fai una foto nella cartella Manga, tag festa» (cartella, tag e commento per lo scatto) */
   if (/\b(?:fai|scatta|fammi|prendi|scattare|fare)\s+(?:una\s+|la\s+|delle\s+)?(?:foto|fotografi[ae])\b|^foto\b|\b(?:apri|aprire)\s+(?:la\s+)?fotocamera\b/i.test(f))
-    return { tipo: 'foto', ambito: analizza(f).ambito };
+    { const ar = archivio(f); return Object.assign({ tipo: 'foto', ambito: analizza(ar ? ar.prima : f).ambito }, ar ? { cartella: ar.cartella, tag: ar.tag, commento: ar.commento } : {}); }
   /* Ricerca: «cerca micronizzatore» */
   if ((m = f.match(/^(?:cerca|trova|ricerca|cercami|trovami)\s+(?:la parola\s+|le parole\s+|nell'agenda\s+|in agenda\s+)?(.+)$/i)))
     return { tipo: 'cerca', testo: m[1].replace(/[.!?]+$/, '').trim() };
@@ -206,6 +224,37 @@ function regole(frase) {
   if ((m = f.match(/^(?:(?:segna|segnami|scrivi|aggiungi|metti|annota|prendi|crea|fai)\s+(?:una\s+|la\s+|questa\s+)?nota|prendi nota|nota|annota|segnati|segnami|segna|scrivi|aggiungi|metti in agenda|metti)\b[\s:,]*(?:in agenda\s+)?(?:che\s+|di\s+)?/i)))
     return Object.assign({ tipo: 'voce', categoria: 'Nota' }, analizza(f.slice(m[0].length)));
   return null;
+}
+/* 0.13 - «nella cartella Manga barra festa, tag festa e bambini, commento: è venuta bene»
+ → { cartella: 'Manga/festa', tag: ['festa', 'bambini'], commento: 'È venuta bene', prima: '…' }.
+ Ordine consigliato: cartella, tag, commento (dopo «commento» tutto il resto è il commento). */
+const PAROLE_ARCH = /(?:^|[\s,;.])(?:(?:e\s+)?(?:nella\s+|in\s+|alla\s+|sulla\s+)?(?:sotto)?cartella|(?:e\s+)?(?:con\s+)?(?:il\s+|i\s+|l'\s*)?(?:tag|etichett[ae]|parol[ae]\s+chiave)|(?:e\s+)?(?:con\s+)?(?:il\s+)?commento|(?:e\s+)?commenta(?:ndo)?)(?=[\s:,]|$)/gi;
+function archivio(s) {
+  s = String(s || '').replace(/\s+barra\s+/gi, ' / ');
+  const pezzi = []; let m;
+  PAROLE_ARCH.lastIndex = 0;
+  while ((m = PAROLE_ARCH.exec(s))) {
+    const p = norm(m[0]);
+    const tipo = /cartella/.test(p) ? (/sottocartella/.test(p) ? 'sotto' : 'cartella') : /tag|etichett|chiave/.test(p) ? 'tag' : 'commento';
+    pezzi.push({ tipo, da: m.index, a: m.index + m[0].length });
+    if (tipo === 'commento') break;
+  }
+  if (!pezzi.length) return null;
+  const r = { cartella: '', tag: [], commento: '', prima: s.slice(0, pezzi[0].da), coda: '' };
+  /* «aggiungi il tag festa alla foto di ieri»: «alla foto di ieri» non fa parte del tag (ma il giorno serve) */
+  const CODA = /\s+(?:a|al|alla|alle|all'\s*|su|sulla|sulle|per|della|delle|di)\s+(?:quest[ae]\s+|l'\s*ultima\s+|ultima\s+|tutte\s+le\s+)?(?:foto|fotografi[ae]|immagin[ei])\b[\s\S]*$/i;
+  const pulisci = t => { const c = t.match(CODA); if (c) { r.coda += ' ' + c[0]; t = t.slice(0, c.index); } return t.replace(/^[\s:,;.]+|[\s,;.!]+$/g, '').replace(/[\s,;]+e$/i, '').trim(); };
+  pezzi.forEach((x, i) => {
+    let v = s.slice(x.a, i + 1 < pezzi.length ? pezzi[i + 1].da : s.length);
+    if (x.tipo === 'commento') { r.commento = maiusc(v.replace(/^[\s:,]+(?:che\s+)?/i, '').replace(/[\s.]+$/, '').trim()); return; }
+    v = pulisci(v);
+    if (!v) return;
+    if (x.tipo === 'cartella') r.cartella = v;
+    else if (x.tipo === 'sotto') r.cartella = (r.cartella ? r.cartella + ' / ' : '') + v;
+    else r.tag.push(...v.split(/\s*,\s*|\s+e\s+/i).map(t => t.trim()).filter(Boolean));
+  });
+  if (!r.cartella && !r.tag.length && !r.commento) return null;
+  return r;
 }
 /* «la foto di ieri a Rosa su WhatsApp dicendo che è venuta bene» → giorno, destinatario, app, messaggio */
 function fotoDaInviare(tutte, resto) {
@@ -439,6 +488,7 @@ function esegui(a, frase) {
       scriviVoce({ data: iso(oggi()), testo: a.testo, ambito: a.ambito, categoria: 'Nota' }); return true;
     case 'foto': {
       apriGiorno($('#b-date').value || iso(oggi()));
+      if ((a.cartella || (a.tag && a.tag.length) || a.commento) && window.Agenda && window.Agenda.preparaProssime) window.Agenda.preparaProssime(a);
       $('#b-foto').click();
       const k = $('#b-date').value;
       if (a.ambito) { const b = document.querySelector(`[data-ambfoto="${k}|${a.ambito}"]`); if (b) b.click(); }
@@ -475,6 +525,16 @@ function esegui(a, frase) {
       apriLink('tel:' + telefono(a.contatto).replace(/[^\d+]/g, ''));
       return true;
     case 'claude': apriLink('https://claude.ai/new'); return true;
+    case 'archivia': {
+      if (!window.Agenda || !window.Agenda.archiviaFoto) { mostraCapito('Manca la parte dell\'agenda per archiviare le foto: ricarica la pagina.'); return false; }
+      const k = a.data || $('#b-date').value || iso(oggi());
+      try {
+        const r = window.Agenda.archiviaFoto(k, a.tutte, a);
+        if (!r.inGal) apriGiorno(k);
+        avviso((r.n === 1 ? 'Foto sistemata' : r.n + ' foto sistemate') + (r.suDrive && a.cartella ? ': la sposto anche su Drive…' : '.'), 3500);
+        return true;
+      } catch (e) { mostraCapito(esc(e.message)); segnaFai('Chiudi', true); pann.azione = { tipo: 'annulla' }; return false; }
+    }
     case 'inviafoto': {
       if (!a.pacchetto || !window.Agenda) return false;
       const ind = a.canale === 'mail' && a.contatto ? posta(a.contatto) : '';
@@ -487,6 +547,9 @@ function esegui(a, frase) {
 }
 
 /* ---------- Cosa ha capito, in parole ---------- */
+const dettArch = a => (a.cartella ? `<p>📁 Cartella: <b>${esc(a.cartella.replace(/\s*\/\s*/g, ' / '))}</b></p>` : '')
+  + (a.tag && a.tag.length ? `<p>🏷 Tag: <b>${a.tag.map(esc).join(', ')}</b></p>` : '')
+  + (a.commento ? `<p class="nio-t">💬 «${esc(a.commento)}»</p>` : '');
 const ICONE = { Nota: '✎', 'Cosa da fare': '☐', Promemoria: '🔔' };
 function descrivi(a) {
   const amb = x => x || 'Privato';
@@ -498,7 +561,9 @@ function descrivi(a) {
         + `<p><b>${ICONE[a.categoria] || '✎'} ${esc(a.categoria)}</b> · ${esc(amb(a.ambito))} · ${esc(giornoBello(a.data))}${a.ora ? ' alle ' + esc(a.ora) : ''}${a.importante ? ' · ★ importante' : ''}</p>`
         + `<p class="nio-t">«${esc(a.testo || '…')}»</p>${a.ora ? '<p class="nio-m">Con l\'avviso su Google Calendar.</p>' : ''}`;
     case 'appunto': return `<p><b>📁 Appunto di progetto</b>${a.ambito ? ' · ' + esc(a.ambito) : ''}</p><p class="nio-t">«${esc(a.testo)}»</p><p class="nio-m">Va nel documento Appunti del progetto. Se il nome non è chiaro, ti chiedo di sceglierlo.</p>`;
-    case 'foto': return `<p><b>📷 Foto</b>${a.ambito ? ' · ' + esc(a.ambito) : ''}</p><p class="nio-m">Apro la fotocamera: lo scatto lo fai tu.</p>`;
+    case 'foto': return `<p><b>📷 Foto</b>${a.ambito ? ' · ' + esc(a.ambito) : ''}</p>${dettArch(a)}<p class="nio-m">Apro la fotocamera: lo scatto lo fai tu.${dettArch(a) ? ' Cartella, tag e commento vanno sulla foto che scatti.' : ''}</p>`;
+    case 'archivia': return `<p><b>🗂 Sistemo ${a.tutte ? 'tutte le foto' : document.querySelector('.gal') && !a.data ? 'la foto aperta' : 'l\'ultima foto'}</b> di ${esc(giornoBello(a.data || $('#b-date').value || iso(oggi())))}</p>${dettArch(a)}`
+      + (a.cartella ? '<p class="nio-m">Se la foto è già su Drive, la sposto nella cartella nuova.</p>' : '');
     case 'cerca': return `<p><b>🔍 Cerco</b> «${esc(a.testo)}» nell'agenda.</p>`;
     case 'vai': return `<p><b>📅 Vado a</b> ${esc(giornoBello(a.data))}.</p>`;
     case 'settimana': return '<p><b>📅 Apro la vista settimana.</b></p>';
@@ -538,7 +603,8 @@ const AIUTO = [
   ['Promemoria', '«promemoria domani alle 10 chiamare il Comune», «ricordami venerdì alle 5 di passare in farmacia, importante»'],
   ['Cose da fare', '«devo pagare la bolletta», «comprare il latte domani»'],
   ['Appunti', '«appunto per Manga due punti portare i fogli»'],
-  ['Foto', '«fai una foto», «scatta una foto per l\'associazione»'],
+  ['Foto', '«fai una foto», «scatta una foto per l\'associazione», «fai una foto nella cartella Manga, tag festa»'],
+  ['Archiviare foto', '«foto nella cartella Manga, tag festa, commento prova» (l\'ultima foto del giorno), «metti le foto di ieri nella cartella Manga barra festa», «aggiungi il tag bambini alla foto», «commenta la foto: bellissima»'],
   ['Inviare foto', '«manda la foto a Rosa su WhatsApp», «invia le foto di ieri per mail a Rosa dicendo che sono per il progetto» (senza messaggio va il commento della foto)'],
   ['Messaggi', '«invia un WhatsApp a Rosa due punti arrivo alle cinque», «manda una mail a Rosa dicendo che …», «chiama Rosa»'],
   ['Agenda', '«cosa ho domani?», «vai a lunedì», «mostra la settimana», «cerca micronizzatore», «apri Claude»'],
@@ -762,7 +828,7 @@ function avvio() {
   setTimeout(svuotaCoda, 6000);
 }
 
-const Nio = window.Nio = { versione: '0.12', regole, analizza, interpreta, friday: null, registra, svuotaCoda, stato: () => statoRegistro };
+const Nio = window.Nio = { versione: '0.13', regole, analizza, interpreta, friday: null, registra, svuotaCoda, stato: () => statoRegistro };
 if (typeof document !== 'undefined' && document.readyState === 'loading') document.addEventListener('DOMContentLoaded', avvio);
 else avvio();
 })();

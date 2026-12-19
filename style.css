@@ -188,3 +188,10 @@ main{max-width:1240px;margin:auto;padding:4px 0 10px}
 .toast[hidden]{display:none}
 .toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);background:#2b2b3a;color:#fff;padding:10px 16px;border-radius:20px;font-size:14px;max-width:90vw;z-index:30}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+
+/* 0.13 - Pulsanti «Leggera» / «Originale» nel riquadro Invia: testo sempre scuro e in grassetto,
+   la scelta si riconosce solo dal contorno blu più spesso (niente cambio di colore, niente alone) */
+#g-inv .filters button[data-qual]{background:#fff;color:var(--ink);font-weight:700;border:2px solid rgba(43,43,58,.25);
+  box-shadow:none;outline:none;-webkit-tap-highlight-color:transparent}
+#g-inv .filters button[data-qual][aria-pressed=true]{background:#fff;color:var(--ink);border:3px solid var(--blue)}
+#g-inv .filters button[data-qual]:focus,#g-inv .filters button[data-qual]:focus-visible{outline:none;box-shadow:none}
