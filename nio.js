@@ -1,4 +1,5 @@
-/* Nio - l'assistente vocale dell'agenda, versione 0.13
+/* Nio - l'assistente vocale dell'agenda, versione 0.14
+ 0.14: «cosa ha messo Claude?» apre l'elenco delle voci arrivate da Claude.
  0.13: archiviare le foto a voce: «foto nella cartella Manga, tag festa, commento prova» (ultima foto del giorno),
  «fai una foto nella cartella Manga, tag festa» (vale per lo scatto che stai per fare).
  0.12: aspetta le pause (si chiude dopo 4 secondi di silenzio o con «Ho finito»); invio di foto e commenti
@@ -16,7 +17,7 @@
  Il giorno del Protocollo Friday basterà assegnare Nio.friday = async frase => azione (un assistente vero):
  Nio gli passerà le frasi che le regole non riconoscono, senza toccare il resto dell'app.
  Un'azione è un oggetto { tipo, ... } con tipo fra: voce, appunto, foto, inviafoto, cerca, vai, settimana, leggi,
- whatsapp, mail, chiama, claude, annulla, archivia. */
+ whatsapp, mail, chiama, claude, daclaude, annulla, archivia. */
 (() => {
 'use strict';
 
@@ -154,6 +155,8 @@ function regole(frase) {
   if (!n) return null;
   let m;
   if (/^(annulla|niente|lascia (stare|perdere)|stop|basta|non importa)\b/.test(n)) return { tipo: 'annulla' };
+  /* 0.14: «cosa ha messo Claude?», «novità da Claude», «mostra le voci di Claude» */
+  if (/\bclaude\b/.test(n) && /(?:messo|aggiunto|scritto|mandato|novita|nuove|nuovo|arrivat|voci|cose)/.test(n) && !/^(?:apri|chiedi a|parla con|vai su|passami) claude\b/.test(n)) return { tipo: 'daclaude' };
   if (/^(apri|chiedi a|chiama|parla con|vai su|passami) claude\b/.test(n)) return { tipo: 'claude' };
 
   /* Foto da inviare (passo 12): «manda la foto a Rosa su WhatsApp», «invia le foto di ieri per mail a Rosa dicendo che…» */
@@ -525,6 +528,7 @@ function esegui(a, frase) {
       apriLink('tel:' + telefono(a.contatto).replace(/[^\d+]/g, ''));
       return true;
     case 'claude': apriLink('https://claude.ai/new'); return true;
+    case 'daclaude': if (window.Agenda && window.Agenda.apriDaClaude) window.Agenda.apriDaClaude(); return true;
     case 'archivia': {
       if (!window.Agenda || !window.Agenda.archiviaFoto) { mostraCapito('Manca la parte dell\'agenda per archiviare le foto: ricarica la pagina.'); return false; }
       const k = a.data || $('#b-date').value || iso(oggi());
@@ -578,6 +582,7 @@ function descrivi(a) {
       return `<p><b>📞 Chiamo</b> ${a.contatto ? `${esc(a.contatto.nome)} (${esc(telefono(a.contatto))})` : `«${esc(a.nome)}»`}</p>`
         + (a.contatto ? '<p class="nio-m">Si apre il telefono con il numero: la chiamata la fai partire tu.</p>' : a.cand && a.cand.length > 1 ? '' : `<p class="nio-m">${a.errRubrica ? esc(a.errRubrica) : 'Non lo trovo tra i contatti con un numero.'}</p>`) + scelta();
     case 'claude': return '<p><b>Apro Claude.</b></p>';
+    case 'daclaude': { const n = window.Agenda && window.Agenda.nuoveDaClaude ? window.Agenda.nuoveDaClaude().length : 0; return `<p><b>✦ Da Claude</b>: ${n ? (n === 1 ? 'una voce nuova' : n + ' voci nuove') : 'niente di nuovo'}. Apro l'elenco.</p>`; }
     case 'inviafoto': {
       if (a.errFoto) return `<p><b>📤 Invio foto</b> di ${esc(giornoBello(a.data))}</p><p>${esc(a.errFoto)}</p>`;
       const n = a.pacchetto.files.length, nm = a.contatto ? a.contatto.nome : a.nome;
@@ -607,7 +612,7 @@ const AIUTO = [
   ['Archiviare foto', '«foto nella cartella Manga, tag festa, commento prova» (l\'ultima foto del giorno), «metti le foto di ieri nella cartella Manga barra festa», «aggiungi il tag bambini alla foto», «commenta la foto: bellissima»'],
   ['Inviare foto', '«manda la foto a Rosa su WhatsApp», «invia le foto di ieri per mail a Rosa dicendo che sono per il progetto» (senza messaggio va il commento della foto)'],
   ['Messaggi', '«invia un WhatsApp a Rosa due punti arrivo alle cinque», «manda una mail a Rosa dicendo che …», «chiama Rosa»'],
-  ['Agenda', '«cosa ho domani?», «vai a lunedì», «mostra la settimana», «cerca micronizzatore», «apri Claude»'],
+  ['Agenda', '«cosa ho domani?», «vai a lunedì», «mostra la settimana», «cerca micronizzatore», «apri Claude», «cosa ha messo Claude?»'],
   ['Ambito', 'dì «per l\'associazione», «per lavoro» o «privato»; senza, è privato. Le altre frasi diventano note e vanno nel registro.']
 ];
 function stile() {
@@ -828,7 +833,7 @@ function avvio() {
   setTimeout(svuotaCoda, 6000);
 }
 
-const Nio = window.Nio = { versione: '0.13', regole, analizza, interpreta, friday: null, registra, svuotaCoda, stato: () => statoRegistro };
+const Nio = window.Nio = { versione: '0.14', regole, analizza, interpreta, friday: null, registra, svuotaCoda, stato: () => statoRegistro };
 if (typeof document !== 'undefined' && document.readyState === 'loading') document.addEventListener('DOMContentLoaded', avvio);
 else avvio();
 })();

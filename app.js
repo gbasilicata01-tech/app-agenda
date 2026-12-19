@@ -1,4 +1,5 @@
-/* La mia agenda - versione 0.13 (0.13: pulsanti Leggera/Originale leggibili; cartella, tag e commento delle foto detti a Nio)
+/* La mia agenda - versione 0.14 (0.14: casella «In arrivo» di Claude su Drive e bollina con le voci nuove arrivate da Claude)
+   0.13 (0.13: pulsanti Leggera/Originale leggibili; cartella, tag e commento delle foto detti a Nio)
    0.12 (0.12: invio di foto e commenti con WhatsApp, mail e le altre app, dalla galleria, dal pannello Foto e a voce con Nio)
    0.10 (0.10: "appunto per <progetto>" nel post-it va nel documento Appunti della cartella del progetto su Drive)
    0.9 (0.9: compleanni da Google Contatti e onomastici calcolati col santo del giorno)
@@ -192,6 +193,7 @@ function disegna() {
   } else {
     v.innerHTML = `<div class="book" id="book">${pagina(corrente)}${pagina(piuGiorni(corrente, 1))}</div>`;
   }
+  segnaBollina();
 }
 
 /* ---------- Pannelli ---------- */
@@ -205,7 +207,7 @@ function apriPostit(k) {
   apri(`<h2>Post-it di ${GIORNI[d.getDay()].toLowerCase()} ${d.getDate()} <button class="btn" data-chiudi>Chiudi</button></h2>
     ${ord.length ? ord.map(([v, i]) => `<div class="it${v.fatto ? ' done' : ''}" style="--c1:${CATEGORIE[v.categoria].colore};--c2:${AMBITI[v.ambito]}">
       <input type="checkbox" id="v-${i}" data-spunta="${k}|${i}"${v.fatto ? ' checked' : ''}>
-      <label for="v-${i}"><span class="k">${CATEGORIE[v.categoria].icona} ${esc(v.categoria)} · ${esc(v.ambito)}${v.ora ? ' · ' + esc(v.ora) : ''}${v.riportatoDa ? ' · riportata' : ''}${statoAvviso(k, v)}</span>${esc(v.testo)}${v.importante ? ' <span class="star">★</span>' : ''}${v.progetto && v.progetto.link ? ` <a class="lnk" href="${esc(v.progetto.link)}" target="_blank" rel="noopener">📁 apri Appunti</a>` : ''}</label>
+      <label for="v-${i}"><span class="k">${CATEGORIE[v.categoria].icona} ${esc(v.categoria)} · ${esc(v.ambito)}${v.ora ? ' · ' + esc(v.ora) : ''}${v.riportatoDa ? ' · riportata' : ''}${v.creatoDa === 'claude' ? ' · ✦ da Claude' : ''}${statoAvviso(k, v)}</span>${esc(v.testo)}${v.importante ? ' <span class="star">★</span>' : ''}${v.progetto && v.progetto.link ? ` <a class="lnk" href="${esc(v.progetto.link)}" target="_blank" rel="noopener">📁 apri Appunti</a>` : ''}</label>
       <button class="x" data-elimina="${k}|${i}" aria-label="Elimina">×</button></div>`).join('') : '<p class="muted">Nessuna voce. Aggiungine una qui sotto.</p>'}
     <form class="form" id="f-voce" data-giorno="${k}">
       <input type="text" id="f-testo" placeholder="Cosa vuoi annotare?" required autocomplete="off">
@@ -619,7 +621,7 @@ function preparaProssime(o) {
   prossime = { tag: o.tag || [], commento: o.commento || '' };
 }
 /* Per Nio (assistente vocale) */
-window.Agenda = { preparaInvio, condividi, archiviaFoto, preparaProssime, giornoCorrente: () => iso(corrente), versione: '0.13' };
+window.Agenda = { preparaInvio, condividi, archiviaFoto, preparaProssime, apriDaClaude, nuoveDaClaude, giornoCorrente: () => iso(corrente), versione: '0.14' };
 
 /* Cartelle delle foto su Drive (personale o Civiltà): Agenda/Foto/<cartella>/<sottocartella>, oppure Agenda/Foto/AAAA-MM */
 const partiDrive = (k, x) => (x.cartella && x.cartella.length ? x.cartella : [k.slice(0, 7)]);
@@ -767,6 +769,12 @@ $('#sheet').addEventListener('touchend', e => {
 
 /* ---------- Clic e modifiche ---------- */
 document.addEventListener('click', e => {
+  /* 0.14: bollina e pannello «Da Claude» */
+  { const t0 = e.target;
+    if (t0.closest('#claude-n')) { e.preventDefault(); return apriDaClaude(); }
+    const cv = t0.closest('[data-claude-vai]');
+    if (cv) { const [k, id] = cv.dataset.claudeVai.split('|'); const v = giorno(k).voci.find(x => x.id === id); if (v) v.vista = true; salva(); chiudi(); vista = 'giorno'; return vai(daIso(k)); }
+    if (t0.closest('[data-claude-viste]')) { for (const [, v] of nuoveDaClaude()) v.vista = true; salva(); chiudi(); return avviso('Fatto: tutte viste.'); } }
   const t = e.target;
   let el;
   if ((el = t.closest('[data-postit]'))) return apriPostit(el.dataset.postit);
@@ -921,6 +929,65 @@ const IMPOSTAZIONI = '_impostazioni';
 /* Cartella Agenda/Giorni del Drive di Civiltà 2.0, condivisa con l'account personale:
    ogni voce con ambito "Associazione" viene copiata lì in automatico (solo in uscita). */
 const CIVILTA_GIORNI = '1ehtrqhYmKtv4JepZsrdhKO1sn130a13H';
+/* ---------- 0.14: la casella «In arrivo» di Claude (passo 13) ----------
+   Claude scrive nella cartella Agenda/In arrivo del Drive di Civiltà 2.0 (condivisa con l'account personale)
+   un file .json per ogni richiesta: { "voci": [ { "id", "data": "AAAA-MM-GG", "ora": "HH:MM" o null,
+   "categoria": Nota | Cosa da fare | Promemoria | Altro, "ambito": Privato | Lavoro | Associazione,
+   "testo", "importante": true/false } ] }.
+   A ogni sincronizzazione l'agenda aggiunge le voci ai giorni (con l'avviso su Calendar se c'è l'ora),
+   le segna «da Claude» e rinomina il file con «FATTO» davanti, così non entra due volte.
+   L'id di ogni voce viene dal file: se due dispositivi leggono lo stesso file, la voce resta una sola. */
+const CIVILTA_INARRIVO = '1OzJfWCYn3mToHeqS1rscyREG0qxQE4Uw';
+function vocedaClaude(v, fileId, i) {
+  const k = String(v.data || '').slice(0, 10);
+  const testo = String(v.testo || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || !testo) return null;
+  const id = 'claude-' + String(v.id || fileId.slice(-10) + '-' + i).replace(/[^\w-]/g, '');
+  if (giorno(k).voci.some(x => x.id === id)) return null;
+  const m = String(v.ora || '').match(/^(\d{1,2})[:.](\d{2})$/), o = m ? pad(+m[1]) + ':' + m[2] : null;
+  giorno(k).voci.push({
+    id, categoria: CATEGORIE[v.categoria] ? v.categoria : 'Nota', ambito: AMBITI[v.ambito] ? v.ambito : 'Privato', testo, ora: o,
+    preavviso: o ? ['15 minuti prima', 'ora esatta'].concat(v.importante ? ['giorno prima'] : []) : [],
+    importante: !!v.importante, fatto: false, tag: [], progetto: null, creato: ora(), creatoDa: 'claude', vista: false
+  });
+  return k;
+}
+async function leggiInArrivo() {
+  const r = await cerca(`'${CIVILTA_INARRIVO}' in parents and trashed=false and not name contains 'FATTO'`);
+  let n = 0;
+  drv.inArrivo = drv.inArrivo || [];
+  for (const f of r.files) {
+    if (!/\.json$/i.test(f.name) || drv.inArrivo.includes(f.id)) continue;
+    let j;
+    try { j = await scarica(f.id); } catch (e) { if (e.message === 'scaduto') throw e; statoArr = `Il file «${f.name}» di Claude non si legge (${e.message}).`; continue; }
+    (Array.isArray(j) ? j : j.voci || []).forEach((v, i) => { if (vocedaClaude(v, f.id, i)) n++; });
+    drv.inArrivo.push(f.id); salvaDrv();
+    try { await api(API + 'files/' + f.id + '?fields=id', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'FATTO ' + f.name }) }); }
+    catch (e) { if (e.message === 'scaduto') throw e; /* resta segnato come letto su questo dispositivo */ }
+  }
+  if (n) { statoArr = ''; try { localStorage.setItem(CHIAVE, JSON.stringify(dati)); } catch (e) { /* */ } }
+  return n;
+}
+/* Voci arrivate da Claude e non ancora viste: il numerino sul pulsante di Claude */
+function nuoveDaClaude() {
+  const r = [];
+  for (const k of Object.keys(dati.giorni).sort()) for (const v of dati.giorni[k].voci) if (v.creatoDa === 'claude' && !v.vista) r.push([k, v]);
+  return r;
+}
+function segnaBollina() {
+  const b = $('#claude-n'); if (!b) return;
+  const n = nuoveDaClaude().length;
+  b.hidden = !n; b.textContent = n > 9 ? '9+' : n;
+  b.setAttribute('aria-label', n === 1 ? 'Una voce nuova da Claude' : n + ' voci nuove da Claude');
+}
+function apriDaClaude() {
+  const l = nuoveDaClaude();
+  apri(`<h2>Da Claude <button class="btn" data-chiudi>Chiudi</button></h2>
+    ${l.length ? `<p class="muted">Voci che Claude ha messo nell'agenda. Tocca una voce per andare al suo giorno.</p>${l.map(([k, v]) => { const d = daIso(k); return `<button class="it dc" style="--c1:${CATEGORIE[v.categoria].colore};--c2:${AMBITI[v.ambito]}" data-claude-vai="${k}|${esc(v.id)}">
+      <span class="k">${GIORNI[d.getDay()]} ${d.getDate()} ${MESI[d.getMonth()].toLowerCase()} · ${CATEGORIE[v.categoria].icona} ${esc(v.categoria)} · ${esc(v.ambito)}${v.ora ? ' · ' + esc(v.ora) : ''}</span>${esc(v.testo)}${v.importante ? ' <span class="star">★</span>' : ''}</button>`; }).join('')}
+      <div class="row"><button class="btn main" data-claude-viste>Ho visto tutto</button></div>` : '<p class="muted">Niente di nuovo da Claude.</p>'}
+    <p class="muted">Per chiedere a Claude di mettere qualcosa in agenda, tocca il pulsante arancione e scrivi o detta la richiesta: le voci arrivano qui alla prossima sincronizzazione.</p>`);
+}
 /* Nel file del giorno su Civiltà vanno le voci e le foto Associazione (le foto solo quando l'originale è già su Drive) */
 const soloAss = k => { const g = dati.giorni[k]; return JSON.stringify({ data: k,
   voci: g ? g.voci.filter(v => v.ambito === 'Associazione') : [],
@@ -1028,7 +1095,7 @@ function unisci(locale, remoto) {
   });
 }
 
-let inCorso = false, timerSync = null, statoTesto = '', statoCiv = '', statoCal = '', statoCont = '';
+let inCorso = false, timerSync = null, statoTesto = '', statoCiv = '', statoCal = '', statoCont = '', statoArr = '';
 function programmaSync() {
   if (!drv.collegato || inCorso) return;
   clearTimeout(timerSync); timerSync = setTimeout(() => sincronizza(false), 3000);
@@ -1078,6 +1145,9 @@ async function sincronizza(aMano) {
       cambiati++;
     }
     try { localStorage.setItem(CHIAVE, JSON.stringify(dati)); } catch (e) { /* */ }
+    /* 1a. (0.14) Voci messe da Claude nella casella «In arrivo» */
+    let daClaude = 0;
+    try { daClaude = await leggiInArrivo(); } catch (e) { if (e.message === 'scaduto') throw e; statoArr = 'Casella «In arrivo» non letta (' + e.message + ').'; }
     /* 1b. Carica gli originali delle foto nuove (personale o Civiltà) e libera il telefono */
     const foto = await caricaFotoInAttesa();
     try { await aggiornaIndice(); } catch (e) { if (e.message === 'scaduto') throw e; }
@@ -1118,7 +1188,9 @@ async function sincronizza(aMano) {
     if (civ) statoCiv = '';
     drv.ultima = new Date().toISOString(); salvaDrv();
     statoTesto = '';
-    if (cambiati || foto || nuoviCont) { if ($('#sheet').hidden) disegna(); }
+    if (cambiati || foto || nuoviCont || daClaude) { if ($('#sheet').hidden) disegna(); }
+    segnaBollina();
+    if (daClaude) avviso(daClaude === 1 ? 'Claude ha messo una voce nell\'agenda.' : `Claude ha messo ${daClaude} voci nell'agenda.`);
     /* se è aperto il post-it, la campanella "avviso" compare subito */
     if (avvisi && !$('#sheet').hidden && $('#f-voce')) apriPostit($('#f-voce').dataset.giorno);
     if (aMano) avviso(cambiati || inviati || foto || avvisi ? `Drive aggiornato: ${inviati} inviati, ${cambiati} ricevuti${foto ? ', ' + foto + ' foto caricate' : ''}${civ ? ', ' + civ + ' a Civiltà 2.0' : ''}${avvisi ? ', ' + avvisi + ' avvisi su Calendar' : ''}.` : 'Drive è già aggiornato.');
@@ -1405,7 +1477,7 @@ function statoDrive() {
     <button class="btn main" id="d-collega">Collega Google (Drive, Calendar e Contatti)</button></div>`;
   const quando = drv.ultima ? new Date(drv.ultima).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'mai';
   const nAvvisi = Object.keys(drv.eventi || {}).length;
-  return `<div id="d-stato"><p class="muted">Collegato${drv.email ? ' a ' + esc(drv.email) : ''}. Ultima sincronizzazione: ${quando}.<br>Le voci «Associazione» vanno anche a Civiltà 2.0.<br>Promemoria: gli avvisi arrivano dal calendario «${NOME_CAL}» di Google Calendar${nAvvisi ? ` (${nAvvisi} ${nAvvisi === 1 ? 'avviso attivo' : 'avvisi attivi'})` : ''}.${statoTesto ? '<br>' + esc(statoTesto) : ''}${statoCiv ? '<br>' + esc(statoCiv) : ''}${statoCal ? '<br>' + esc(statoCal) : ''}</p>
+  return `<div id="d-stato"><p class="muted">Collegato${drv.email ? ' a ' + esc(drv.email) : ''}. Ultima sincronizzazione: ${quando}.<br>Le voci «Associazione» vanno anche a Civiltà 2.0.<br>Le voci messe da Claude arrivano dalla casella «In arrivo» (Drive di Civiltà 2.0, cartella Agenda).<br>Promemoria: gli avvisi arrivano dal calendario «${NOME_CAL}» di Google Calendar${nAvvisi ? ` (${nAvvisi} ${nAvvisi === 1 ? 'avviso attivo' : 'avvisi attivi'})` : ''}.${statoTesto ? '<br>' + esc(statoTesto) : ''}${statoCiv ? '<br>' + esc(statoCiv) : ''}${statoCal ? '<br>' + esc(statoCal) : ''}${statoArr ? '<br>' + esc(statoArr) : ''}</p>
     <div class="row"><button class="btn main" id="d-sync">Sincronizza ora</button><button class="btn" id="d-scollega">Scollega</button></div></div>`;
 }
 /* Un puntino sul pulsante ⋯: verde se tutto a posto, arancione se serve ricollegarsi */
