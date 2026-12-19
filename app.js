@@ -1,4 +1,5 @@
-/* La mia agenda - versione 0.9 (0.9: compleanni da Google Contatti e onomastici calcolati col santo del giorno)
+/* La mia agenda - versione 0.10 (0.10: "appunto per <progetto>" nel post-it va nel documento Appunti della cartella del progetto su Drive)
+   0.9 (0.9: compleanni da Google Contatti e onomastici calcolati col santo del giorno)
    0.8.2 (0.8.2: ogni voce con l'orario - nota, cosa da fare o promemoria - ha l'avviso su Calendar; fotocamera in basso accanto a Claude)
    0.8.1 (promemoria con avviso tramite il calendario "Promemoria agenda" di Google Calendar; 0.8.1: niente calendari doppi)
    0.7: cartelle, tag e commenti sulle foto; ricerca
@@ -202,7 +203,7 @@ function apriPostit(k) {
   apri(`<h2>Post-it di ${GIORNI[d.getDay()].toLowerCase()} ${d.getDate()} <button class="btn" data-chiudi>Chiudi</button></h2>
     ${ord.length ? ord.map(([v, i]) => `<div class="it${v.fatto ? ' done' : ''}" style="--c1:${CATEGORIE[v.categoria].colore};--c2:${AMBITI[v.ambito]}">
       <input type="checkbox" id="v-${i}" data-spunta="${k}|${i}"${v.fatto ? ' checked' : ''}>
-      <label for="v-${i}"><span class="k">${CATEGORIE[v.categoria].icona} ${esc(v.categoria)} · ${esc(v.ambito)}${v.ora ? ' · ' + esc(v.ora) : ''}${v.riportatoDa ? ' · riportata' : ''}${statoAvviso(k, v)}</span>${esc(v.testo)}${v.importante ? ' <span class="star">★</span>' : ''}</label>
+      <label for="v-${i}"><span class="k">${CATEGORIE[v.categoria].icona} ${esc(v.categoria)} · ${esc(v.ambito)}${v.ora ? ' · ' + esc(v.ora) : ''}${v.riportatoDa ? ' · riportata' : ''}${statoAvviso(k, v)}</span>${esc(v.testo)}${v.importante ? ' <span class="star">★</span>' : ''}${v.progetto && v.progetto.link ? ` <a class="lnk" href="${esc(v.progetto.link)}" target="_blank" rel="noopener">📁 apri Appunti</a>` : ''}</label>
       <button class="x" data-elimina="${k}|${i}" aria-label="Elimina">×</button></div>`).join('') : '<p class="muted">Nessuna voce. Aggiungine una qui sotto.</p>'}
     <form class="form" id="f-voce" data-giorno="${k}">
       <input type="text" id="f-testo" placeholder="Cosa vuoi annotare?" required autocomplete="off">
@@ -212,7 +213,7 @@ function apriPostit(k) {
         <input type="time" id="f-ora" aria-label="Ora (facoltativa)">
       </div>
       <label class="chk"><input type="checkbox" id="f-imp"> Importante</label>
-      <p class="muted" id="f-hint">Se metti l'ora, ti avviso sul telefono 15 minuti prima e all'ora esatta (nota, cosa da fare o promemoria); se è importante, anche il giorno prima.</p>
+      <p class="muted" id="f-hint">Se metti l'ora, ti avviso sul telefono 15 minuti prima e all'ora esatta (nota, cosa da fare o promemoria); se è importante, anche il giorno prima.<br>Per un progetto scrivi «appunto per» e il nome, es. «appunto per Manga: portare i fogli»: il testo va nel documento Appunti del progetto su Drive.</p>
       <button class="btn main" type="submit">Aggiungi</button>
     </form>`);
   setTimeout(() => $('#f-testo') && $('#f-testo').focus(), 50);
@@ -649,6 +650,8 @@ document.addEventListener('click', e => {
   if (t.id === 'd-collega') { collegaDrive(); return; }
   if (t.id === 'd-sync') { sincronizza(true); return; }
   if (t.id === 'c-aggiorna') { aggiornaContattiAMano(); return; }
+  if ((el = t.closest('[data-progetto]'))) { sceltoProgetto(el.dataset.progetto); return; }
+  if ((el = t.closest('[data-annulla-app]'))) { const k = appuntoInAttesa && appuntoInAttesa.k; appuntoInAttesa = null; if (k) apriPostit(k); else chiudi(); return; }
   if (t.id === 'd-scollega') { scollegaDrive(); return; }
   if (t.id === 's-esporta') {
     const a = document.createElement('a');
@@ -696,6 +699,9 @@ document.addEventListener('submit', e => {
   if (f.id === 'f-voce') {
     const k = f.dataset.giorno, testo = $('#f-testo').value.trim();
     if (!testo) return;
+    /* "appunto per Manga: ..." va nel documento Appunti del progetto (passo 11) */
+    const ap = testo.match(/^appunt[oi]\s+(?:per|su|sul|sulla|sullo|del|della|dello)\s+([\s\S]+)$/i);
+    if (ap) { appuntoProgetto(k, ap[1], $('#f-amb').value); return; }
     const cat = $('#f-cat').value, o = $('#f-ora').value;
     giorno(k).voci.push({
       id: nuovoId(k), categoria: cat, ambito: $('#f-amb').value, testo, ora: o || null,
@@ -1094,6 +1100,121 @@ function statoContatti() {
   const quando = contatti.quando ? new Date(contatti.quando).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   return `<div id="c-stato"><p class="muted">${n ? `Da Google Contatti: ${n} contatti, ${b} con il compleanno (letti il ${quando}). Gli onomastici si calcolano dal santo del giorno.` : 'Google Contatti non ancora letti.'}${statoCont ? '<br>' + esc(statoCont) : ''}</p>
     <button class="btn" id="c-aggiorna">Aggiorna dai Contatti</button></div>`;
+}
+
+/* ---------- Appunti sui progetti (passo 11) ----------
+   Nel post-it: «appunto per Manga: portare i fogli». L'app cerca la cartella del progetto dentro
+   02_Progetti (Drive di Civiltà 2.0, condivisa con l'account personale) e aggiunge il testo, con data e ora,
+   in fondo al documento "Appunti" di quella cartella (lo crea se manca). Nel post-it resta una riga con il link. */
+const PROGETTI = '1VC-nAG4omuEsigTbu_3rO79uUJROQtFF';
+const DOCS = 'https://docs.googleapis.com/v1/documents/';
+const VUOTE = new Set(['il', 'lo', 'la', 'i', 'gli', 'le', 'l', 'un', 'una', 'progetto', 'di', 'del', 'della', 'e']);
+let progetti = null, progettiQuando = 0, appuntoInAttesa = null;
+const nomeBello = n => n.replace(/_/g, ' ').replace(/^\d{4}\s+/, '').replace(/\s+/g, ' ').trim();
+const paroleNome = n => norm(nomeBello(n)).split(/[^a-z0-9]+/).filter(Boolean);
+async function elencoProgetti() {
+  if (progetti && Date.now() - progettiQuando < 10 * 60e3) return progetti;
+  const figli = async id => {
+    const r = [];
+    let pagina = '';
+    do {
+      const j = await api(API + 'files?' + new URLSearchParams({ q: `'${id}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`, fields: 'nextPageToken,files(id,name)', pageSize: '1000', pageToken: pagina, includeItemsFromAllDrives: 'true', supportsAllDrives: 'true' }));
+      r.push(...j.files); pagina = j.nextPageToken || '';
+    } while (pagina);
+    return r;
+  };
+  const lista = [];
+  for (const f of await figli(PROGETTI)) {
+    if (f.name.startsWith('_')) continue;                     /* la cartella modello */
+    if (/^progetti_/i.test(f.name)) lista.push(...(await figli(f.id)).filter(x => !x.name.startsWith('_')));   /* es. Progetti_vinti: dentro ci sono i progetti */
+    else lista.push(f);
+  }
+  progetti = lista.sort((a, b) => nomeBello(a.name).localeCompare(nomeBello(b.name), 'it'));
+  progettiQuando = Date.now();
+  return progetti;
+}
+/* Le parole scritte corrispondono tutte al nome della cartella? ("manga" trova "Generazione Manga") */
+const combacia = (parole, f) => { const pn = paroleNome(f.name); return parole.length && parole.every(p => pn.some(w => w === p || (p.length >= 3 && w.startsWith(p)))); };
+function trovaProgetto(resto, lista) {
+  const due = resto.indexOf(':');
+  if (due > 0) {
+    const parole = norm(resto.slice(0, due)).split(/[^a-z0-9]+/).filter(p => p && !VUOTE.has(p));
+    return { cand: lista.filter(f => combacia(parole, f)), testo: resto.slice(due + 1).trim(), sicuro: true };
+  }
+  /* Senza i due punti non si sa dove finisce il nome del progetto: si propone e si chiede conferma con un tocco */
+  const tutte = resto.trim().split(/\s+/);
+  let i = 0;
+  while (i < tutte.length - 1 && VUOTE.has(norm(tutte[i]).replace(/'$/, ''))) i++;
+  for (let n = Math.min(4, tutte.length - i); n >= 1; n--) {
+    const parole = tutte.slice(i, i + n).map(p => norm(p).replace(/[^a-z0-9]/g, '')).filter(p => p && !VUOTE.has(p));
+    const cand = lista.filter(f => combacia(parole, f));
+    if (cand.length) return { cand, testo: tutte.slice(i + n).join(' ').replace(/^[,.\-–\s]+/, '') };
+  }
+  return { cand: [], testo: resto.trim() };
+}
+async function appuntoProgetto(k, resto, ambito) {
+  if (!drv.collegato) { avviso('Per gli appunti sui progetti collega Google (menu ⋯).'); return; }
+  try {
+    if (!tokenValido()) await chiediToken('');
+    avviso('Cerco il progetto…');
+    const lista = await elencoProgetti();
+    const { cand, testo, sicuro } = trovaProgetto(resto, lista);
+    if (sicuro && cand.length === 1 && testo) return scriviAppunto(k, cand[0], testo, ambito);
+    appuntoInAttesa = { k, testo: cand.length ? testo : resto.trim(), ambito };
+    scegliProgetto(cand, lista.filter(f => !cand.includes(f)), cand.length > 1);
+  } catch (e) { avviso(e.message === 'scaduto' ? 'Accesso scaduto: tocca di nuovo «Aggiungi».' : 'Progetti non raggiungibili (' + e.message + ').'); }
+}
+function scegliProgetto(cand, altri, piu) {
+  const bott = f => `<button class="btn fe" style="width:100%;text-align:left" data-progetto="${esc(f.id)}">📁 ${esc(nomeBello(f.name))}</button>`;
+  apri(`<h2>A quale progetto? <button class="btn" data-annulla-app>Annulla</button></h2>
+    <p class="muted">${piu ? 'Ho trovato più progetti con quel nome.' : cand.length ? 'Controlla il testo e conferma il progetto.' : 'Non ho riconosciuto il progetto.'} Tocca il progetto per salvare.<br>(Con i due punti, es. «appunto per Manga: testo», salvo subito senza chiedere.)</p>
+    <label class="muted" for="p-testo">Testo dell'appunto</label>
+    <textarea id="p-testo" rows="3">${esc(appuntoInAttesa.testo)}</textarea>
+    ${cand.map(bott).join('')}
+    ${altri.length ? `${cand.length ? '<h3>Altri progetti</h3>' : ''}${altri.map(bott).join('')}` : ''}
+    ${!cand.length && !altri.length ? '<p class="muted">Nessuna cartella in 02_Progetti.</p>' : ''}`);
+}
+function sceltoProgetto(id) {
+  const a = appuntoInAttesa, f = (progetti || []).find(x => x.id === id);
+  if (!a || !f) return;
+  const t = ($('#p-testo') ? $('#p-testo').value : a.testo).trim();
+  if (!t) { avviso('Scrivi il testo dell\'appunto.'); return; }
+  appuntoInAttesa = null;
+  scriviAppunto(a.k, f, t, a.ambito);
+}
+async function docs(url, corpo) {
+  const r = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + drv.token, 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
+  if (r.status === 401) { drv.token = null; salvaDrv(); throw new Error('scaduto'); }
+  if (r.status === 403) throw new Error('Google Docs non risponde: va abilitata la Google Docs API nel progetto app-agenda');
+  if (!r.ok) throw new Error('Google Docs ha risposto ' + r.status);
+  return r.json();
+}
+async function scriviAppunto(k, f, testo, ambito) {
+  try {
+    if (!tokenValido()) await chiediToken('');
+    avviso('Scrivo l\'appunto…');
+    const nome = nomeBello(f.name);
+    const c = await api(API + 'files?' + new URLSearchParams({ q: `name='Appunti' and '${f.id}' in parents and mimeType='application/vnd.google-apps.document' and trashed=false`, fields: 'files(id)', pageSize: '1', includeItemsFromAllDrives: 'true', supportsAllDrives: 'true' }));
+    let id = c.files[0] && c.files[0].id, nuovo = false;
+    if (!id) {
+      const d = await api(API + 'files?fields=id&supportsAllDrives=true', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Appunti', mimeType: 'application/vnd.google-apps.document', parents: [f.id] }) });
+      id = d.id; nuovo = true;
+    }
+    const quando = new Date().toLocaleString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const k2 = daIso(k), giornoAg = k === iso(oggi()) ? '' : ` (in agenda: ${k2.getDate()} ${MESI[k2.getMonth()].toLowerCase()})`;
+    const blocco = (nuovo ? `Appunti - ${nome}\n` : '') + `\n${quando}${giornoAg}${drv.email ? ' - ' + drv.email : ''}\n${testo}\n`;
+    await docs(DOCS + id + ':batchUpdate', { requests: [{ insertText: { text: blocco, endOfSegmentLocation: {} } }] });
+    const link = `https://docs.google.com/document/d/${id}/edit`;
+    giorno(k).voci.push({
+      id: nuovoId(k), categoria: 'Nota', ambito, testo: `Appunto per ${nome}: ${testo.length > 80 ? testo.slice(0, 80) + '…' : testo}`, ora: null,
+      preavviso: [], importante: false, fatto: false, tag: [], progetto: { nome, cartella: f.id, doc: id, link }, creato: ora(), creatoDa: 'app'
+    });
+    salva(); apriPostit(k);
+    avviso(`Appunto aggiunto in «Appunti» di ${nome}${nuovo ? ' (documento creato)' : ''}.`);
+  } catch (e) {
+    avviso(e.message === 'scaduto' ? 'Accesso scaduto: riprova.' : 'Appunto non scritto: ' + e.message + '.');
+  }
 }
 
 async function collegaDrive() {
