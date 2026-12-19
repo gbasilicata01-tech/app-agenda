@@ -655,8 +655,8 @@ function posiziona() {
   const b = $('#b-nio'), f = $('#b-foto'), c = $('.claude');
   if (!b) return;
   if (f && f.offsetWidth) { b.style.width = f.offsetWidth + 'px'; b.style.height = f.offsetHeight + 'px'; }
-  const dx = Math.max(...[f, c].filter(Boolean).map(x => x.getBoundingClientRect().right).filter(x => x > 0), 0);
-  b.style.right = (dx ? Math.max(8, window.innerWidth - dx) : 16) + 'px';
+  /* 0.15: Nio sta in basso a destra, sulla stessa riga di fotocamera e Claude (la posizione è in style.css) */
+  b.style.right = '';
 }
 function segna() { const b = $('#b-nio'); if (b) b.classList.toggle('ascolta', pann.ascolta); }
 function apriPannello() {

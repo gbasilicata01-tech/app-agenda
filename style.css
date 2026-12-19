@@ -203,3 +203,44 @@ main{max-width:1240px;margin:auto;padding:4px 0 10px}
 .claude-n[hidden]{display:none}
 .it.dc{width:100%;text-align:left;font:inherit;color:var(--ink);border:0;border-left:3px solid var(--c2);display:block;cursor:pointer}
 .it.dc .k{display:block}
+
+/* 0.15 - Rifiniture grafiche: tutto un po' più grande, righe più larghe, pulsanti tutti in basso
+   (Nio in basso a destra, Claude e fotocamera alla sua sinistra) */
+body{font-size:16px}
+.page{padding:10px 14px 84px 66px;
+  background-image:linear-gradient(90deg,transparent 56px,var(--margin) 56px,var(--margin) 57px,transparent 57px),
+    repeating-linear-gradient(transparent 0 25px,var(--line) 25px 26px);
+  background-position:0 0,0 44px}
+@media (max-width:819px){.page{padding-left:max(66px,calc(66px + env(safe-area-inset-left,0px)))}}
+.mg,.mgb{width:56px}
+.mg .day{font-size:40px}
+.mg span{font-size:13px;margin-top:3px}
+.mgb{bottom:14px}
+.mgb b{font-size:14px}
+.mgb span{font-size:13px}
+.saint{font-size:20px;padding-top:4px}
+.mini{width:42px;height:42px}
+.mini svg{width:38px;height:38px}
+.mini.pi{font-size:19px}
+.mini.pi.empty{font-size:24px}
+.mini .c{font-size:12px}
+.appt{font-size:19px;line-height:26px}
+.appt b{width:3em}
+.endnote label{font-size:14px}
+.endnote textarea{font-size:19px;line-height:26px}
+.it .k{font-size:12px}
+.wd h3{font-size:20px}
+.wd ul{font-size:17px}
+.wd .ic{font-size:13px}
+.wh{font-size:21px}
+/* Pulsanti in basso, sulla stessa riga: fotocamera · Claude · NIO (a destra) */
+.claude,.fotob{width:52px;height:52px}
+.claude{right:calc(max(16px,env(safe-area-inset-right,0px)) + 70px)}
+.fotob{right:calc(max(16px,env(safe-area-inset-right,0px)) + 140px)}
+#b-nio.nio-btn{right:max(16px,env(safe-area-inset-right,0px));bottom:max(18px,env(safe-area-inset-bottom,0px));width:52px;height:52px}
+.claude-n{right:calc(max(16px,env(safe-area-inset-right,0px)) + 64px);bottom:calc(max(18px,env(safe-area-inset-bottom,0px)) + 34px)}
+.toast{bottom:90px}
+/* Post-it: intestazione della casella dell'ora */
+.ora-l{display:flex;flex-direction:column;font:600 11px "Libre Franklin";color:var(--grey);gap:2px}
+/* con Nio in basso a destra, i riquadri lasciano spazio in fondo (così Nio non copre «Aggiungi» e gli altri pulsanti) */
+.panel{padding-bottom:calc(84px + env(safe-area-inset-bottom,0px))}

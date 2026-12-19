@@ -1,4 +1,5 @@
-/* La mia agenda - versione 0.14 (0.14: casella «In arrivo» di Claude su Drive e bollina con le voci nuove arrivate da Claude)
+/* La mia agenda - versione 0.15 (0.15: rifiniture grafiche: testi più grandi, pulsanti tutti in basso con Nio a destra, intestazione dell'ora)
+   0.14 (0.14: casella «In arrivo» di Claude su Drive e bollina con le voci nuove arrivate da Claude)
    0.13 (0.13: pulsanti Leggera/Originale leggibili; cartella, tag e commento delle foto detti a Nio)
    0.12 (0.12: invio di foto e commenti con WhatsApp, mail e le altre app, dalla galleria, dal pannello Foto e a voce con Nio)
    0.10 (0.10: "appunto per <progetto>" nel post-it va nel documento Appunti della cartella del progetto su Drive)
@@ -88,6 +89,12 @@ function riporta() {
   dati.impostazioni.ultimoRiporto = o;
   salva();
   if (n) avviso(`${n} ${n === 1 ? 'cosa da fare riportata' : 'cose da fare riportate'} a oggi.`);
+}
+
+/* «rimandata da N giorni»: quanti giorni sono passati dal giorno in cui era stata scritta */
+function rimandata(da, k) {
+  const n = Math.round((Date.parse(k + 'T12:00:00') - Date.parse(da + 'T12:00:00')) / 86400000);
+  return n === 1 ? 'rimandata da 1 giorno' : n > 1 ? `rimandata da ${n} giorni` : 'rimandata';
 }
 
 /* ---------- Stato della vista ---------- */
@@ -207,14 +214,14 @@ function apriPostit(k) {
   apri(`<h2>Post-it di ${GIORNI[d.getDay()].toLowerCase()} ${d.getDate()} <button class="btn" data-chiudi>Chiudi</button></h2>
     ${ord.length ? ord.map(([v, i]) => `<div class="it${v.fatto ? ' done' : ''}" style="--c1:${CATEGORIE[v.categoria].colore};--c2:${AMBITI[v.ambito]}">
       <input type="checkbox" id="v-${i}" data-spunta="${k}|${i}"${v.fatto ? ' checked' : ''}>
-      <label for="v-${i}"><span class="k">${CATEGORIE[v.categoria].icona} ${esc(v.categoria)} · ${esc(v.ambito)}${v.ora ? ' · ' + esc(v.ora) : ''}${v.riportatoDa ? ' · riportata' : ''}${v.creatoDa === 'claude' ? ' · ✦ da Claude' : ''}${statoAvviso(k, v)}</span>${esc(v.testo)}${v.importante ? ' <span class="star">★</span>' : ''}${v.progetto && v.progetto.link ? ` <a class="lnk" href="${esc(v.progetto.link)}" target="_blank" rel="noopener">📁 apri Appunti</a>` : ''}</label>
+      <label for="v-${i}"><span class="k">${CATEGORIE[v.categoria].icona} ${esc(v.categoria)} · ${esc(v.ambito)}${v.ora ? ' · ' + esc(v.ora) : ''}${v.riportatoDa ? ' · ' + rimandata(v.riportatoDa, k) : ''}${v.creatoDa === 'claude' ? ' · ✦ da Claude' : ''}${statoAvviso(k, v)}</span>${esc(v.testo)}${v.importante ? ' <span class="star">★</span>' : ''}${v.progetto && v.progetto.link ? ` <a class="lnk" href="${esc(v.progetto.link)}" target="_blank" rel="noopener">📁 apri Appunti</a>` : ''}</label>
       <button class="x" data-elimina="${k}|${i}" aria-label="Elimina">×</button></div>`).join('') : '<p class="muted">Nessuna voce. Aggiungine una qui sotto.</p>'}
     <form class="form" id="f-voce" data-giorno="${k}">
       <input type="text" id="f-testo" placeholder="Cosa vuoi annotare?" required autocomplete="off">
       <div class="row">
         <select id="f-cat" aria-label="Categoria">${Object.keys(CATEGORIE).map(c => `<option>${c}</option>`).join('')}</select>
         <select id="f-amb" aria-label="Ambito">${Object.keys(AMBITI).map(a => `<option${a === (filtro === 'all' ? 'Privato' : filtro) ? ' selected' : ''}>${a}</option>`).join('')}</select>
-        <input type="time" id="f-ora" aria-label="Ora (facoltativa)">
+        <label class="ora-l">Ora (facoltativa)<input type="time" id="f-ora"></label>
       </div>
       <label class="chk"><input type="checkbox" id="f-imp"> Importante</label>
       <p class="muted" id="f-hint">Se metti l'ora, ti avviso sul telefono 15 minuti prima e all'ora esatta (nota, cosa da fare o promemoria); se è importante, anche il giorno prima.<br>Per un progetto scrivi «appunto per» e il nome, es. «appunto per Manga: portare i fogli»: il testo va nel documento Appunti del progetto su Drive.</p>
