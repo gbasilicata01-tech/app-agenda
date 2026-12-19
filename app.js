@@ -1,4 +1,5 @@
-/* La mia agenda - versione 0.12 (0.12: invio di foto e commenti con WhatsApp, mail e le altre app, dalla galleria, dal pannello Foto e a voce con Nio)
+/* La mia agenda - versione 0.13 (0.13: pulsanti Leggera/Originale leggibili; cartella, tag e commento delle foto detti a Nio)
+   0.12 (0.12: invio di foto e commenti con WhatsApp, mail e le altre app, dalla galleria, dal pannello Foto e a voce con Nio)
    0.10 (0.10: "appunto per <progetto>" nel post-it va nel documento Appunti della cartella del progetto su Drive)
    0.9 (0.9: compleanni da Google Contatti e onomastici calcolati col santo del giorno)
    0.8.2 (0.8.2: ogni voce con l'orario - nota, cosa da fare o promemoria - ha l'avviso su Calendar; fotocamera in basso accanto a Claude)
@@ -357,10 +358,11 @@ async function aggiungiFoto(k, files) {
       giorno(k).foto = giorno(k).foto || [];
       giorno(k).foto.push({ id, ambito: amb, miniatura: mini, scattata: `${iso(t)}T${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`,
         aggiunta: ora(), tipo: file.type || 'image/jpeg', nomeFile: null, driveId: null, drive: amb === 'Associazione' ? 'Civiltà 2.0' : 'personale',
-        cartella: cart, tag: [], commenti: [] });
+        cartella: cart, tag: prossime.tag.map(canonico), commenti: prossime.commento ? [{ testo: prossime.commento, quando: ora() }] : [] });
       n++;
     } catch (e) { avviso(e.message === 'Questa immagine non si apre.' ? e.message : 'Non riesco a tenere la foto sul telefono.'); }
   }
+  if (n && (prossime.tag.length || prossime.commento)) prossime = { tag: [], commento: '' }; /* tag e commento detti a Nio valgono per uno scatto */
   if (n) { salva(); avviso(`${n === 1 ? 'Foto aggiunta' : n + ' foto aggiunte'}${drv.collegato ? ': la carico su Drive…' : '. Collega Drive per salvare gli originali.'}`); }
   apriFoto(k);
 }
@@ -592,8 +594,32 @@ async function invioTutte(btn) {
   } catch (e) { tutteInvio = null; btn.textContent = e.message; }
   btn.disabled = false;
 }
+/* ---------- 0.13: archiviare le foto a voce con Nio ----------
+   «foto nella cartella Manga, tag festa, commento prova» sistema l'ultima foto del giorno aperto
+   («tutte le foto di oggi nella cartella…» le sistema tutte). Detto insieme a «fai una foto…»
+   vale invece per la prossima foto: cartella, tag e commento sono già pronti prima dello scatto. */
+let prossime = { tag: [], commento: '' };
+function archiviaFoto(k, tutte, o) {
+  const lista = visibili(k);
+  if (!lista.length) throw new Error(`Non ci sono foto ${k === iso(oggi()) ? 'oggi' : 'in quel giorno'}${filtro !== 'all' ? ' (con il filtro ' + filtro + ')' : ''}.`);
+  /* galleria aperta su quel giorno: vale per la foto che si sta guardando */
+  const inGal = !tutte && gal && gal.k === k && fotoCorrente();
+  const scelte = tutte ? lista : inGal ? [[fotoCorrente(), gal.lista[gal.pos]]] : lista.slice(-1);
+  for (const [x] of scelte) {
+    if (o.cartella) x.cartella = leggiCartella(o.cartella);
+    for (const t of o.tag || []) { const c = canonico(t); if (!tagFoto(x).some(y => norm(y) === norm(c))) (x.tag = x.tag || []).push(c); }
+    if (o.commento) (x.commenti = x.commenti || []).push({ testo: o.commento, quando: ora() });
+  }
+  salva();
+  if (inGal) dettagliFoto(); else disegna();
+  return { n: scelte.length, inGal: !!inGal, miniature: scelte.map(([x]) => x.miniatura), suDrive: scelte.some(([x]) => x.driveId) };
+}
+function preparaProssime(o) {
+  if (o.cartella) cartScelta = leggiCartella(o.cartella).join(' / ');
+  prossime = { tag: o.tag || [], commento: o.commento || '' };
+}
 /* Per Nio (assistente vocale) */
-window.Agenda = { preparaInvio, condividi, giornoCorrente: () => iso(corrente), versione: '0.12' };
+window.Agenda = { preparaInvio, condividi, archiviaFoto, preparaProssime, giornoCorrente: () => iso(corrente), versione: '0.13' };
 
 /* Cartelle delle foto su Drive (personale o Civiltà): Agenda/Foto/<cartella>/<sottocartella>, oppure Agenda/Foto/AAAA-MM */
 const partiDrive = (k, x) => (x.cartella && x.cartella.length ? x.cartella : [k.slice(0, 7)]);
