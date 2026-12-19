@@ -1,4 +1,5 @@
-/* La mia agenda - versione 0.10 (0.10: "appunto per <progetto>" nel post-it va nel documento Appunti della cartella del progetto su Drive)
+/* La mia agenda - versione 0.12 (0.12: invio di foto e commenti con WhatsApp, mail e le altre app, dalla galleria, dal pannello Foto e a voce con Nio)
+   0.10 (0.10: "appunto per <progetto>" nel post-it va nel documento Appunti della cartella del progetto su Drive)
    0.9 (0.9: compleanni da Google Contatti e onomastici calcolati col santo del giorno)
    0.8.2 (0.8.2: ogni voce con l'orario - nota, cosa da fare o promemoria - ha l'avviso su Calendar; fotocamera in basso accanto a Claude)
    0.8.1 (promemoria con avviso tramite il calendario "Promemoria agenda" di Google Calendar; 0.8.1: niente calendari doppi)
@@ -339,7 +340,7 @@ function apriFoto(k) {
       <label class="btn main fbtn">📷 Scatta<input type="file" accept="image/*" capture="environment" data-nuovefoto="${k}" hidden></label>
       <label class="btn fbtn">🖼 Dalla galleria<input type="file" accept="image/*" multiple data-nuovefoto="${k}" hidden></label>
     </div>
-    ${f.length ? `<h3>Già sul giorno</h3><div class="thumbs">${f.map(([x, i]) =>
+    ${f.length ? `<h3>Già sul giorno</h3>${f.length > 1 ? `<div class="row" style="margin:0 0 8px"><button class="btn" data-invia-tutte="${k}">📤 Invia tutte (${f.length})</button></div>` : ''}<div class="thumbs">${f.map(([x, i]) =>
       `<button data-vedi="${k}|${i}" style="border-color:${AMBITI[x.ambito]}"><img src="${esc(x.miniatura)}" alt="">${x.driveId ? '' : '<span class="wait" title="Da caricare su Drive">⏳</span>'}</button>`).join('')}</div>` : ''}
     ${datalist()}`);
 }
@@ -384,6 +385,7 @@ async function mostraGalleria() {
       ${lista.length > 1 ? '<button class="btn gb" data-gal="-1" aria-label="Foto precedente">‹</button>' : ''}
       <span id="g-stato">${x.driveId ? 'Carico l\'originale…' : 'In attesa di caricamento su Drive'}</span>
       ${x.driveId ? `<a class="btn gb" href="https://drive.google.com/file/d/${esc(x.driveId)}/view" target="_blank" rel="noopener">Apri su Drive</a>` : ''}
+      <button class="btn gb" data-invia-foto>📤 Invia</button>
       <button class="btn gb" data-togli-foto="${k}|${lista[pos]}">Togli</button>
       ${lista.length > 1 ? '<button class="btn gb" data-gal="1" aria-label="Foto successiva">›</button>' : ''}
     </div>
@@ -462,6 +464,136 @@ function risultati() {
     return `<button class="ris" data-risultato="${o.k}|n"><span><span class="k">${quando} · Nota di fine giornata</span>${esc(o.nota.length > 140 ? o.nota.slice(0, 140) + '…' : o.nota)}</span></button>`;
   }).join('');
 }
+
+/* ---------- Invio di foto e commenti (passo 12, versione 0.12) ----------
+   Le foto si mandano con il menu Condividi del telefono: si sceglie l'app (WhatsApp, Gmail…)
+   e lì il destinatario, così l'invio lo fa sempre l'utente. Il messaggio è il commento della foto
+   (modificabile). «Leggera» = lato lungo 1600 px, va bene per WhatsApp e mail; «Originale» = piena qualità.
+   Il file va preparato prima del tocco finale: il telefono apre il menu Condividi solo subito dopo un tocco. */
+async function blobOriginale(x) {
+  let b = await DB.prendi(x.id).catch(() => null);
+  if (!b && x.driveId) {
+    if (!tokenValido()) throw new Error('Per prendere l\'originale da Drive serve il collegamento a Google: tocca lo schermo e riprova.');
+    const r = await fetch(API + 'files/' + x.driveId + '?alt=media', { headers: { Authorization: 'Bearer ' + drv.token } });
+    if (!r.ok) throw new Error('Drive non mi dà l\'originale (' + r.status + ').');
+    b = await r.blob();
+  }
+  if (!b) b = await (await fetch(x.miniatura)).blob(); /* ultima spiaggia: la miniatura */
+  return b;
+}
+function riduci(blob, lato) {
+  return new Promise(ok => {
+    const u = URL.createObjectURL(blob), im = new Image();
+    im.onload = () => {
+      const s = Math.min(1, lato / Math.max(im.naturalWidth, im.naturalHeight));
+      if (s === 1 && blob.size < 1.5e6) { URL.revokeObjectURL(u); return ok(blob); }
+      const c = document.createElement('canvas');
+      c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(u);
+      c.toBlob(b => ok(b || blob), 'image/jpeg', 0.85);
+    };
+    im.onerror = () => { URL.revokeObjectURL(u); ok(blob); };
+    im.src = u;
+  });
+}
+const visibili = k => (giorno(k).foto || []).map((x, i) => [x, i]).filter(([x]) => passa(x.ambito));
+/* quali: 'ultima', 'tutte' oppure un elenco di posizioni nel giorno */
+async function preparaInvio(k, quali, qualita) {
+  const tutte = visibili(k);
+  if (!tutte.length) throw new Error(`Non ci sono foto ${k === iso(oggi()) ? 'oggi' : 'in quel giorno'}${filtro !== 'all' ? ' (con il filtro ' + filtro + ')' : ''}.`);
+  const scelte = quali === 'tutte' ? tutte : quali === 'ultima' ? tutte.slice(-1) : tutte.filter(([, i]) => quali.includes(i));
+  const d = daIso(k), files = [];
+  let n = 0;
+  for (const [x] of scelte) {
+    n++;
+    let b = await blobOriginale(x);
+    if (qualita !== 'originale') b = await riduci(b, 1600);
+    const est = /png/.test(b.type) ? 'png' : 'jpg';
+    files.push(new File([b], `Foto ${d.getDate()} ${MESI[d.getMonth()].toLowerCase()} ${d.getFullYear()}${scelte.length > 1 ? ' ' + n : ''}.${est}`, { type: b.type || 'image/jpeg' }));
+  }
+  const comm = scelte.map(([x], j) => {
+    const c = (x.commenti || []).map(c => c.testo).join('\n');
+    return c && scelte.length > 1 ? `Foto ${j + 1}: ${c}` : c;
+  }).filter(Boolean).join('\n');
+  return { files, testo: comm, ridotte: qualita !== 'originale', titolo: `Foto del ${d.getDate()} ${MESI[d.getMonth()].toLowerCase()}`,
+    miniature: scelte.map(([x]) => x.miniatura), links: scelte.filter(([x]) => x.driveId).map(([x]) => 'https://drive.google.com/file/d/' + x.driveId + '/view') };
+}
+/* Apre il menu Condividi del telefono; dove non c'è (alcuni computer) scarica le foto e prepara la mail */
+function condividi(p, testo, opz = {}) {
+  const dati = { files: p.files, title: p.titolo };
+  if (testo) dati.text = testo;
+  if (navigator.canShare && navigator.share && navigator.canShare({ files: p.files })) {
+    navigator.share(dati).then(() => avviso('Inviata all\'app scelta.')).catch(e => {
+      if (e && e.name === 'AbortError') avviso('Invio annullato.');
+      else { avviso('Il menu Condividi non si è aperto: riprova.'); }
+    });
+    return 'menu';
+  }
+  for (const f of p.files) {
+    const a = document.createElement('a'), u = URL.createObjectURL(f);
+    a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+  }
+  const corpo = [testo, p.links.length ? 'Su Drive: ' + p.links.join('\n') : ''].filter(Boolean).join('\n\n');
+  if (opz.canale === 'mail') location.href = `mailto:${opz.mail || ''}?subject=${encodeURIComponent(p.titolo)}&body=${encodeURIComponent(corpo)}`;
+  else if (opz.canale === 'whatsapp') window.open('https://wa.me/?text=' + encodeURIComponent(corpo), '_blank', 'noopener');
+  avviso('Qui non c\'è il menu Condividi: ho scaricato la foto, allegala tu.');
+  return 'scaricata';
+}
+/* Riquadro «Invia» nella galleria */
+let invio = null;
+async function apriInvio() {
+  const x = fotoCorrente(), el = $('#g-det');
+  if (!x || !el) return;
+  const vecchio = $('#g-inv'); if (vecchio) vecchio.remove();
+  invio = { k: gal.k, i: gal.lista[gal.pos], qualita: (invio && invio.qualita) || 'leggera', p: null, giro: 0 };
+  const box = document.createElement('div');
+  box.id = 'g-inv';
+  box.style.cssText = 'border:2px solid var(--ass,#3b5b92);border-radius:12px;padding:8px 10px;margin:0 0 12px';
+  box.innerHTML = `<h3 style="margin-top:2px">Invia la foto</h3>
+    <form class="gf col" onsubmit="return false"><textarea id="i-testo" rows="2" placeholder="Messaggio (facoltativo)">${esc((x.commenti || []).map(c => c.testo).join('\n'))}</textarea></form>
+    <div class="filters" role="group" aria-label="Qualità">
+      <button class="btn" data-qual="leggera" aria-pressed="${invio.qualita === 'leggera'}">Leggera</button>
+      <button class="btn" data-qual="originale" aria-pressed="${invio.qualita === 'originale'}">Originale</button></div>
+    <p class="muted" id="i-stato">Preparo la foto…</p>
+    <div class="row"><button class="btn main" id="i-via" disabled>📤 Scegli l'app</button><button class="btn" data-inv-chiudi>Annulla</button></div>
+    <p class="muted">Si apre il menu Condividi: scegli WhatsApp, Gmail o un'altra app, e lì il destinatario. L'invio lo fai tu.</p>`;
+  el.prepend(box);
+  box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  preparaRiquadro();
+}
+async function preparaRiquadro() {
+  const g = ++invio.giro, st = $('#i-stato'), b = $('#i-via');
+  invio.p = null; if (b) b.disabled = true; if (st) st.textContent = invio.qualita === 'originale' ? 'Preparo l\'originale…' : 'Preparo la foto…';
+  try {
+    const p = await preparaInvio(invio.k, [invio.i], invio.qualita);
+    if (!invio || g !== invio.giro) return;
+    invio.p = p;
+    if ($('#i-stato')) $('#i-stato').textContent = `Pronta (${p.files[0].size < 1048576 ? Math.max(1, Math.round(p.files[0].size / 1024)) + ' KB' : (p.files[0].size / 1048576).toFixed(1).replace('.', ',') + ' MB'}).`;
+    if ($('#i-via')) $('#i-via').disabled = false;
+  } catch (e) { if ($('#i-stato')) $('#i-stato').textContent = e.message; }
+}
+/* «Invia tutte» nel pannello Foto: primo tocco prepara, secondo tocco apre il menu Condividi */
+let tutteInvio = null;
+async function invioTutte(btn) {
+  const k = btn.dataset.inviaTutte;
+  if (tutteInvio && tutteInvio.k === k && tutteInvio.p) {
+    condividi(tutteInvio.p, tutteInvio.p.testo); tutteInvio = null;
+    btn.textContent = `📤 Invia tutte (${visibili(k).length})`; return;
+  }
+  tutteInvio = { k, p: null };
+  btn.disabled = true; btn.textContent = 'Preparo le foto…';
+  try {
+    const p = await preparaInvio(k, 'tutte', 'leggera');
+    if (!tutteInvio || tutteInvio.k !== k) return;
+    tutteInvio.p = p;
+    btn.textContent = `📤 Pronte: tocca per scegliere l'app`;
+  } catch (e) { tutteInvio = null; btn.textContent = e.message; }
+  btn.disabled = false;
+}
+/* Per Nio (assistente vocale) */
+window.Agenda = { preparaInvio, condividi, giornoCorrente: () => iso(corrente), versione: '0.12' };
 
 /* Cartelle delle foto su Drive (personale o Civiltà): Agenda/Foto/<cartella>/<sottocartella>, oppure Agenda/Foto/AAAA-MM */
 const partiDrive = (k, x) => (x.cartella && x.cartella.length ? x.cartella : [k.slice(0, 7)]);
@@ -626,6 +758,16 @@ document.addEventListener('click', e => {
   }
   if ((el = t.closest('[data-togli-tag]'))) { const n = norm(el.dataset.togliTag); return modificaFoto(x => { x.tag = (x.tag || []).filter(t => norm(t) !== n); }); }
   if ((el = t.closest('[data-togli-comm]'))) { if (!confirm('Eliminare questo commento?')) return; return modificaFoto(x => { x.commenti.splice(+el.dataset.togliComm, 1); }); }
+  if (t.closest('[data-invia-foto]')) return apriInvio();
+  if ((el = t.closest('[data-invia-tutte]'))) return invioTutte(el);
+  if ((el = t.closest('[data-qual]'))) {
+    if (!invio) return;
+    invio.qualita = el.dataset.qual;
+    document.querySelectorAll('[data-qual]').forEach(b => b.setAttribute('aria-pressed', b.dataset.qual === invio.qualita));
+    return preparaRiquadro();
+  }
+  if (t.id === 'i-via') { if (invio && invio.p) condividi(invio.p, ($('#i-testo') ? $('#i-testo').value.trim() : '')); return; }
+  if (t.closest('[data-inv-chiudi]')) { invio = null; const b = $('#g-inv'); if (b) b.remove(); return; }
   if ((el = t.closest('[data-gal]'))) { gal.pos = (gal.pos + +el.dataset.gal + gal.lista.length) % gal.lista.length; return mostraGalleria(); }
   if ((el = t.closest('[data-togli-foto]'))) {
     const [k, i] = el.dataset.togliFoto.split('|'), x = giorno(k).foto[+i];

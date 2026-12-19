@@ -1,4 +1,7 @@
-/* Nio - l'assistente vocale dell'agenda, versione 0.11 (passo 12)
+/* Nio - l'assistente vocale dell'agenda, versione 0.12
+ 0.12: aspetta le pause (si chiude dopo 4 secondi di silenzio o con «Ho finito»); invio di foto e commenti
+ a voce («manda la foto a Rosa su WhatsApp») tramite il menu Condividi del telefono (passo 12).
+ 0.11: prima versione (frasi fisse e registro implementazione).
  Tocchi il pulsante Nio e parli. Il riconoscimento vocale del telefono (gratis, nessun token) trasforma
  la voce in testo; Nio ti mostra cosa ha capito e, quando tocchi «Fai», lo esegue usando l'agenda stessa
  (post-it, promemoria con avviso su Calendar, appunti dei progetti, foto, ricerca).
@@ -10,7 +13,7 @@
  Tutta la parte che "capisce" sta in Nio.interpreta(frase) → azione. Oggi usa solo Nio.regole (frasi fisse).
  Il giorno del Protocollo Friday basterà assegnare Nio.friday = async frase => azione (un assistente vero):
  Nio gli passerà le frasi che le regole non riconoscono, senza toccare il resto dell'app.
- Un'azione è un oggetto { tipo, ... } con tipo fra: voce, appunto, foto, cerca, vai, settimana, leggi,
+ Un'azione è un oggetto { tipo, ... } con tipo fra: voce, appunto, foto, inviafoto, cerca, vai, settimana, leggi,
  whatsapp, mail, chiama, claude, annulla. */
 (() => {
 'use strict';
@@ -151,6 +154,9 @@ function regole(frase) {
   if (/^(annulla|niente|lascia (stare|perdere)|stop|basta|non importa)\b/.test(n)) return { tipo: 'annulla' };
   if (/^(apri|chiedi a|chiama|parla con|vai su|passami) claude\b/.test(n)) return { tipo: 'claude' };
 
+  /* Foto da inviare (passo 12): «manda la foto a Rosa su WhatsApp», «invia le foto di ieri per mail a Rosa dicendo che…» */
+  if ((m = f.match(/^(?:invia|inviare|manda|mandare|condividi|condividere|spedisci|gira|girare)\s+(?:(tutte\s+)?(?:le\s+|queste\s+)|(?:la\s+|l'\s*|una\s+|questa\s+|quest'\s*)?(?:ultima\s+)?)(foto|fotografi[ae]|immagin[ei])\b\s*([\s\S]*)$/i)))
+    return fotoDaInviare(m[1] || /^le\s|^queste\s/i.test(f.replace(/^\S+\s+/, '')) || /fotografie|immagini/i.test(m[2]), m[3]);
   /* WhatsApp: «invia un WhatsApp a Rosa: arrivo alle cinque», «manda un messaggio a Rosa dicendo che arrivo» */
   if ((m = f.match(/^(?:invia|manda|inviare|mandare|scrivi|scrivere|fai)\s+(?:un\s+|il\s+)?(?:messaggio(?:\s+(?:su|con|di|via)?\s*whats\s?app)?|whats\s?app|watsapp)\s+(?:a|ad|al|alla|allo|all')\s*(.+)$/i))
     || (m = f.match(/^(?:whats\s?app|watsapp)\s+(?:a|ad|al|alla|allo|all')\s*(.+)$/i)))
@@ -200,6 +206,19 @@ function regole(frase) {
   if ((m = f.match(/^(?:(?:segna|segnami|scrivi|aggiungi|metti|annota|prendi|crea|fai)\s+(?:una\s+|la\s+|questa\s+)?nota|prendi nota|nota|annota|segnati|segnami|segna|scrivi|aggiungi|metti in agenda|metti)\b[\s:,]*(?:in agenda\s+)?(?:che\s+|di\s+)?/i)))
     return Object.assign({ tipo: 'voce', categoria: 'Nota' }, analizza(f.slice(m[0].length)));
   return null;
+}
+/* «la foto di ieri a Rosa su WhatsApp dicendo che è venuta bene» → giorno, destinatario, app, messaggio */
+function fotoDaInviare(tutte, resto) {
+  let s = ' ' + String(resto || '') + ' ', m, canale = '', testo = '', nome = '';
+  if ((m = s.match(/\s(?:su|via|con|per|tramite)\s+(?:un\s+)?(?:whats\s?app|watsapp)(?=[\s,.:;!?])/i))) { canale = 'whatsapp'; s = s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length); }
+  else if ((m = s.match(/\s(?:su|via|con|per|tramite)\s+(?:la\s+|una\s+)?(?:e-?mail|mail|posta(?:\s+elettronica)?|gmail)(?=[\s,.:;!?])/i))) { canale = 'mail'; s = s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length); }
+  if ((m = s.match(/^([^:]*):([\s\S]*)$/))) { testo = m[2]; s = m[1]; }
+  else if ((m = s.match(/\s(?:dicendo(?:gli|le)?|scrivendo(?:gli|le)?|con scritto|con il messaggio|con il commento|e scrivi|e digli|e dille)\s+(?:che\s+)?([\s\S]+)$/i))) { testo = m[1]; s = s.slice(0, m.index); }
+  if ((m = s.match(/\s(?:alla\s|allo\s|all'\s*|al\s|ad\s|a\s)\s*([^\s,].*?)\s*$/i)) && !/^(?:le|l'|mezzogiorno)\b/i.test(m[1])) { nome = m[1].replace(/[.!?,]+$/, '').trim(); s = s.slice(0, m.index); }
+  const a = analizza(s.trim() || 'x');
+  /* le foto sono nel passato: «il 18 dicembre» detto a gennaio è quello appena passato */
+  if (a.dataDetta && a.data > iso(oggi())) { const d = daIso(a.data); a.data = iso(new Date(d.getFullYear() - 1, d.getMonth(), d.getDate())); }
+  return { tipo: 'inviafoto', tutte: !!tutte, data: a.dataDetta ? a.data : null, canale, nome, testo: maiusc(testo.trim().replace(/[.]+$/, '')) };
 }
 /* «Rosa: testo», «Rosa dicendo che ...»; se manca il separatore, il nome si trova poi nei contatti */
 function separa(s) {
@@ -287,7 +306,23 @@ async function interpreta(frase) {
   if (!a && typeof Nio.friday === 'function') { try { a = await Nio.friday(frase); } catch (e) { a = null; } }
   if (!a) a = Object.assign({ tipo: 'voce', categoria: 'Nota', nuova: true }, analizza(frase));
   if (a.tipo === 'whatsapp' || a.tipo === 'mail' || a.tipo === 'chiama') await risolvi(a);
+  if (a.tipo === 'inviafoto') await preparaFoto(a);
   return a;
+}
+/* Foto da inviare: cerca il contatto (solo per suggerirlo) e prepara le foto in anticipo,
+ così al tocco di «Fai» il menu Condividi del telefono si apre subito */
+async function preparaFoto(a) {
+  if (a.nome) {
+    const t = { tipo: a.canale === 'mail' ? 'mail' : 'whatsapp', nome: a.nome, testo: '' };
+    await risolvi(t);
+    a.cand = t.cand; a.contatto = t.contatto; a.errRubrica = t.errRubrica;
+  }
+  const A = window.Agenda;
+  if (!A || !A.preparaInvio) { a.errFoto = 'Manca la parte dell\'agenda per inviare le foto: ricarica la pagina.'; return; }
+  a.data = a.data || A.giornoCorrente();
+  try { a.pacchetto = await A.preparaInvio(a.data, a.tutte ? 'tutte' : 'ultima', 'leggera'); }
+  catch (e) { a.errFoto = e.message; }
+  if (a.pacchetto && !a.testo) a.testo = a.pacchetto.testo;
 }
 
 /* ---------- Registro implementazione (foglio Google nella cartella Agenda del Drive personale) ----------
@@ -440,6 +475,13 @@ function esegui(a, frase) {
       apriLink('tel:' + telefono(a.contatto).replace(/[^\d+]/g, ''));
       return true;
     case 'claude': apriLink('https://claude.ai/new'); return true;
+    case 'inviafoto': {
+      if (!a.pacchetto || !window.Agenda) return false;
+      const ind = a.canale === 'mail' && a.contatto ? posta(a.contatto) : '';
+      if (ind && navigator.clipboard) navigator.clipboard.writeText(ind).catch(() => {});
+      window.Agenda.condividi(a.pacchetto, a.testo, { canale: a.canale, mail: ind });
+      return true;
+    }
     default: mostraCapito('Questa azione non la so ancora fare.'); return false;
   }
 }
@@ -471,6 +513,19 @@ function descrivi(a) {
       return `<p><b>📞 Chiamo</b> ${a.contatto ? `${esc(a.contatto.nome)} (${esc(telefono(a.contatto))})` : `«${esc(a.nome)}»`}</p>`
         + (a.contatto ? '<p class="nio-m">Si apre il telefono con il numero: la chiamata la fai partire tu.</p>' : a.cand && a.cand.length > 1 ? '' : `<p class="nio-m">${a.errRubrica ? esc(a.errRubrica) : 'Non lo trovo tra i contatti con un numero.'}</p>`) + scelta();
     case 'claude': return '<p><b>Apro Claude.</b></p>';
+    case 'inviafoto': {
+      if (a.errFoto) return `<p><b>📤 Invio foto</b> di ${esc(giornoBello(a.data))}</p><p>${esc(a.errFoto)}</p>`;
+      const n = a.pacchetto.files.length, nm = a.contatto ? a.contatto.nome : a.nome;
+      const app = a.canale === 'mail' ? 'Gmail (o la tua app di posta)' : a.canale === 'whatsapp' ? 'WhatsApp' : 'l\'app (WhatsApp, Gmail…)';
+      const dove = a.canale === 'mail'
+        ? (a.contatto && posta(a.contatto) ? `: l'indirizzo di ${esc(nm)} (${esc(posta(a.contatto))}) è già copiato, incollalo nel campo «A»` : nm ? ` e scrivi l'indirizzo di ${esc(nm)}` : ' e scrivi il destinatario')
+        : nm ? ` e poi ${esc(nm)}` : ' e poi il destinatario';
+      return `<p><b>📤 ${n === 1 ? 'Foto' : n + ' foto'}</b> di ${esc(giornoBello(a.data))}${nm ? ' per ' + esc(nm) : ''}${a.canale ? ' · ' + (a.canale === 'mail' ? 'mail' : 'WhatsApp') : ''}${a.pacchetto.ridotte ? ' · leggere' : ''}</p>`
+        + `<div class="nio-mini">${a.pacchetto.miniature.slice(0, 6).map(u => `<img src="${esc(u)}" alt="">`).join('')}${n > 6 ? `<span>+${n - 6}</span>` : ''}</div>`
+        + (a.testo ? `<p class="nio-t">«${esc(a.testo)}»</p>` : '<p class="nio-m">Senza messaggio (la foto non ha commenti).</p>')
+        + `<p class="nio-m">Tocca «Fai»: si apre il menu Condividi del telefono. Scegli ${app}${dove}. L'invio lo fai tu.</p>`
+        + (a.errRubrica ? `<p class="nio-m">${esc(a.errRubrica)}</p>` : '') + scelta();
+    }
     default: return '<p>Non so ancora fare questa cosa.</p>';
   }
 }
@@ -484,6 +539,7 @@ const AIUTO = [
   ['Cose da fare', '«devo pagare la bolletta», «comprare il latte domani»'],
   ['Appunti', '«appunto per Manga due punti portare i fogli»'],
   ['Foto', '«fai una foto», «scatta una foto per l\'associazione»'],
+  ['Inviare foto', '«manda la foto a Rosa su WhatsApp», «invia le foto di ieri per mail a Rosa dicendo che sono per il progetto» (senza messaggio va il commento della foto)'],
   ['Messaggi', '«invia un WhatsApp a Rosa due punti arrivo alle cinque», «manda una mail a Rosa dicendo che …», «chiama Rosa»'],
   ['Agenda', '«cosa ho domani?», «vai a lunedì», «mostra la settimana», «cerca micronizzatore», «apri Claude»'],
   ['Ambito', 'dì «per l\'associazione», «per lavoro» o «privato»; senza, è privato. Le altre frasi diventano note e vanno nel registro.']
@@ -509,6 +565,9 @@ function stile() {
   .nio-t{font-family:Kalam,cursive;font-size:17px}
   .nio-m{color:#5d6d84;font-size:13px}
   .nio-nuova{color:#8a5a14;font-size:13px}
+  .nio-mini{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+  .nio-mini img{width:58px;height:58px;object-fit:cover;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.25)}
+  .nio-mini span{align-self:center;color:#5d6d84;font-weight:600}
   .nio-cand{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
   .nio-cand button{border:1.5px solid #3b5b92;background:#fff;color:#3b5b92;border-radius:16px;padding:6px 12px;font:600 14px 'Libre Franklin',sans-serif}
   .nio-b{display:flex;gap:8px}
@@ -551,36 +610,91 @@ function chiudiPannello() {
 const stato = t => { const s = $('#nio-stato'); if (s) s.textContent = t; };
 function mostraCapito(html) { const c = $('#nio-capito'); if (c) c.innerHTML = html; }
 function segnaFai(testo, attivo) { const b = $('#nio-fai'); if (b) { b.textContent = testo; b.disabled = !attivo; } }
-function fermaAscolto() { if (pann.rec) { try { pann.rec.abort(); } catch (e) { /* */ } pann.rec = null; } pann.ascolta = false; segna(); }
+function fermaAscolto() {
+  const s = pann.sess;
+  if (s) { s.fine = true; s.finito = true; clearInterval(s.timer); pann.sess = null; }
+  if (pann.rec) { const r = pann.rec; pann.rec = null; try { r.abort(); } catch (e) { /* */ } }
+  pann.ascolta = false; segna(); segnaAscolto(false);
+}
 
+/* Ascolto con le pause (0.12): Chrome di solito chiude il microfono appena si fa una pausa.
+ Nio invece lo riapre da solo e tiene insieme i pezzi della frase: smette solo dopo PAUSA ms
+ di silenzio dall'ultima parola (o se non si dice niente per ATTESA_INIZIO ms), oppure quando
+ si tocca «Ho finito». In tutto ascolta al massimo MAX_ASCOLTO ms. */
+const PAUSA = 4000, ATTESA_INIZIO = 8000, MAX_ASCOLTO = 60000;
+const ERR_FERMI = ['not-allowed', 'service-not-allowed', 'network', 'audio-capture', 'language-not-supported'];
+/* Su alcuni Android ogni risultato ripete anche le parole di prima: si tengono una volta sola */
+function unisciTesto(a, b) {
+  a = a.trim(); b = b.trim();
+  if (!a) return b; if (!b) return a;
+  const na = norm(a), nb = norm(b);
+  if (nb.startsWith(na)) return b;
+  if (na.endsWith(nb) && nb.length >= 6) return a;
+  return a + ' ' + b;
+}
+function segnaAscolto(si) { const b = document.querySelector('#nio-ov [data-nio="ascolta"]'); if (b) b.textContent = si ? '⏹ Ho finito' : '🎙 Riascolta'; }
 function ascolta() {
   apriPannello();
   segnaFai('Fai', false); pann.azione = null;
   if (!SR) { stato('Scrivi qui sotto'); mostraCapito('<p class="nio-m">Il riconoscimento vocale non è disponibile qui: scrivi la frase, oppure usa il microfono della tastiera.</p>'); setTimeout(() => $('#nio-testo') && $('#nio-testo').focus(), 60); return; }
   fermaAscolto();
+  const sess = { base: '', corrente: '', errore: '', inizio: Date.now(), ultimo: Date.now(), parlato: false, fine: false, finito: false };
+  pann.sess = sess;
+  if (!avviaRec(sess)) { pann.sess = null; stato(''); mostraCapito('<p>Non riesco ad avviare il microfono. Scrivi la frase qui sopra.</p>'); return; }
+  pann.ascolta = true; segna(); segnaAscolto(true);
+  stato('Ti ascolto…');
+  mostraCapito(`<p class="nio-m">Parla pure con calma, anche con delle pause: quando hai finito aspetto ${PAUSA / 1000} secondi, oppure tocca «Ho finito».</p>`);
+  sess.timer = setInterval(() => {
+    if (sess.fine) return;
+    const ora = Date.now();
+    if ((sess.parlato ? ora - sess.ultimo > PAUSA : ora - sess.inizio > ATTESA_INIZIO) || ora - sess.inizio > MAX_ASCOLTO) chiudiSess(sess);
+  }, 250);
+}
+function avviaRec(sess) {
   const rec = new SR();
-  rec.lang = 'it-IT'; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
-  let finale = '', errore = '';
+  rec.lang = 'it-IT'; rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 1;
   rec.onresult = e => {
-    let prov = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) finale += r[0].transcript; else prov += r[0].transcript; }
-    const t = $('#nio-testo'); if (t) t.value = (finale + ' ' + prov).replace(/\s+/g, ' ').trim();
+    let fin = '', prov = '';
+    for (let i = 0; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) fin = unisciTesto(fin, r[0].transcript); else prov += ' ' + r[0].transcript; }
+    sess.corrente = unisciTesto(fin, prov);
+    sess.ultimo = Date.now(); sess.parlato = true;
+    const t = $('#nio-testo'); if (t) t.value = unisciTesto(sess.base, sess.corrente).replace(/\s+/g, ' ');
   };
-  rec.onerror = e => { errore = e.error; };
+  rec.onerror = e => { if (e.error !== 'no-speech' && e.error !== 'aborted') sess.errore = e.error; };
   rec.onend = () => {
     if (pann.rec !== rec) return;
-    pann.rec = null; pann.ascolta = false; segna();
-    const t = $('#nio-testo') ? $('#nio-testo').value.trim() : '';
-    if (t) { prepara(t); return; }
-    stato('');
-    mostraCapito(errore === 'not-allowed' || errore === 'service-not-allowed'
-      ? '<p>Il microfono non è consentito. Nelle impostazioni del sito (lucchetto accanto all\'indirizzo) consenti il microfono all\'agenda.</p>'
-      : errore === 'network' ? '<p>Per capire la voce serve la rete. Puoi scrivere la frase qui sopra.</p>'
-      : '<p>Non ho sentito niente. Tocca «Riascolta» oppure scrivi qui sopra.</p>');
+    pann.rec = null;
+    sess.base = unisciTesto(sess.base, sess.corrente); sess.corrente = '';
+    /* Chrome ha chiuso da solo per una pausa: si riapre e si continua ad ascoltare */
+    if (!sess.fine && !ERR_FERMI.includes(sess.errore) && Date.now() - sess.inizio < MAX_ASCOLTO && avviaRec(sess)) return;
+    termina(sess);
   };
-  pann.rec = rec;
-  try { rec.start(); pann.ascolta = true; segna(); stato('Ti ascolto…'); mostraCapito('<p class="nio-m">Parla pure: quando ti fermi, ti mostro cosa ho capito.</p>'); }
-  catch (e) { pann.rec = null; stato(''); mostraCapito('<p>Non riesco ad avviare il microfono. Scrivi la frase qui sopra.</p>'); }
+  try { rec.start(); pann.rec = rec; return true; } catch (e) { return false; }
+}
+function chiudiSess(sess) {
+  if (sess.fine) return;
+  sess.fine = true; clearInterval(sess.timer);
+  if (pann.rec) {
+    try { pann.rec.stop(); } catch (e) { /* */ }
+    setTimeout(() => { if (!sess.finito) { if (pann.rec) { try { pann.rec.abort(); } catch (e) { /* */ } pann.rec = null; } termina(sess); } }, 1500);
+  } else termina(sess);
+}
+function termina(sess) {
+  if (sess.finito) return;
+  sess.finito = true; sess.fine = true; clearInterval(sess.timer);
+  if (pann.sess === sess) pann.sess = null;
+  pann.ascolta = false; segna(); segnaAscolto(false);
+  const tx = $('#nio-testo');
+  if (tx && sess.base) tx.value = sess.base.replace(/\s+/g, ' ');
+  const t = tx ? tx.value.trim() : '';
+  if (t) { prepara(t); return; }
+  const errore = sess.errore;
+  stato('');
+  mostraCapito(errore === 'not-allowed' || errore === 'service-not-allowed'
+    ? '<p>Il microfono non è consentito. Nelle impostazioni del sito (lucchetto accanto all\'indirizzo) consenti il microfono all\'agenda.</p>'
+    : errore === 'network' ? '<p>Per capire la voce serve la rete. Puoi scrivere la frase qui sopra.</p>'
+    : errore === 'audio-capture' ? '<p>Il microfono è occupato (per esempio da una chiamata). Riprova tra poco oppure scrivi qui sopra.</p>'
+    : '<p>Non ho sentito niente. Tocca «Riascolta» oppure scrivi qui sopra.</p>');
 }
 async function prepara(frase) {
   const giro = ++pann.giro;
@@ -592,7 +706,7 @@ async function prepara(frase) {
   if (giro !== pann.giro || !pann.aperto) return;
   pann.azione = a;
   mostraCapito(descrivi(a));
-  const pronto = !(a.cand && a.cand.length > 1 && !a.contatto) && !(a.tipo === 'chiama' && !a.contatto);
+  const pronto = a.tipo === 'inviafoto' ? !!a.pacchetto : !(a.cand && a.cand.length > 1 && !a.contatto) && !(a.tipo === 'chiama' && !a.contatto);
   segnaFai(a.tipo === 'annulla' ? 'Chiudi' : 'Fai', pronto);
   if (a.tipo === 'annulla') chiudiPannello();
 }
@@ -608,7 +722,7 @@ function avvio() {
   /* quando è aperto un pannello dell'agenda, Nio si fa da parte per non coprire i pulsanti */
   const sh = $('#sheet');
   if (sh && window.MutationObserver) new MutationObserver(() => { b.hidden = !sh.hidden; }).observe(sh, { attributes: true, attributeFilter: ['hidden'] });
-  b.addEventListener('click', () => { if (pann.ascolta && pann.rec) { pann.rec.stop(); return; } ascolta(); });
+  b.addEventListener('click', () => { if (pann.ascolta && pann.sess) { chiudiSess(pann.sess); return; } ascolta(); });
   document.addEventListener('click', e => {
     const t = e.target;
     if (t.id === 'nio-ov') return chiudiPannello();
@@ -617,11 +731,14 @@ function avvio() {
     if (el.dataset.nioCand !== undefined) {
       const a = pann.azione; if (!a || !a.cand) return;
       a.contatto = a.cand[+el.dataset.nioCand]; a.cand = [a.contatto];
-      mostraCapito(descrivi(a)); segnaFai('Fai', true); return;
+      mostraCapito(descrivi(a)); segnaFai('Fai', a.tipo !== 'inviafoto' || !!a.pacchetto); return;
     }
     const cosa = el.dataset.nio;
     if (cosa === 'chiudi') return chiudiPannello();
-    if (cosa === 'ascolta') { const tx = $('#nio-testo'); if (tx) tx.value = ''; return ascolta(); }
+    if (cosa === 'ascolta') {
+      if (pann.ascolta && pann.sess) return chiudiSess(pann.sess); /* «Ho finito» */
+      const tx = $('#nio-testo'); if (tx) tx.value = ''; return ascolta();
+    }
     if (cosa === 'fai' && pann.azione) {
       const frase = ($('#nio-testo') ? $('#nio-testo').value.trim() : '') || pann.frase;
       if (esegui(pann.azione, frase)) chiudiPannello();
@@ -645,7 +762,7 @@ function avvio() {
   setTimeout(svuotaCoda, 6000);
 }
 
-const Nio = window.Nio = { versione: '0.11', regole, analizza, interpreta, friday: null, registra, svuotaCoda, stato: () => statoRegistro };
+const Nio = window.Nio = { versione: '0.12', regole, analizza, interpreta, friday: null, registra, svuotaCoda, stato: () => statoRegistro };
 if (typeof document !== 'undefined' && document.readyState === 'loading') document.addEventListener('DOMContentLoaded', avvio);
 else avvio();
 })();
