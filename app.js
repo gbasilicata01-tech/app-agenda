@@ -1,4 +1,5 @@
-/* La mia agenda - versione 0.16 (0.16: foto ricevute da WhatsApp e dalle altre app con «Condividi», sul giorno scelto)
+/* La mia agenda - versione 0.17 (0.17: nuova icona; numerino di Claude più in alto; il tasto «indietro» chiude i riquadri)
+   0.16 (0.16: foto ricevute da WhatsApp e dalle altre app con «Condividi», sul giorno scelto)
    0.15 (0.15: rifiniture grafiche: testi più grandi, pulsanti tutti in basso con Nio a destra, intestazione dell'ora)
    0.14 (0.14: casella «In arrivo» di Claude su Drive e bollina con le voci nuove arrivate da Claude)
    0.13 (0.13: pulsanti Leggera/Originale leggibili; cartella, tag e commento delle foto detti a Nio)
@@ -205,8 +206,14 @@ function disegna() {
 }
 
 /* ---------- Pannelli ---------- */
-function apri(html) { const s = $('#sheet'); s.innerHTML = `<div class="panel" role="dialog">${html}</div>`; s.hidden = false; const f = s.querySelector('input[type=text]'); }
-function chiudi() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; gal = null; if (typeof urlGal !== 'undefined' && urlGal) { URL.revokeObjectURL(urlGal); urlGal = null; } disegna(); }
+/* 0.17: il tasto «indietro» del telefono chiude il riquadro aperto (post-it, foto, menu…) invece di uscire dall'agenda */
+let ignoraPop = false;
+window.addEventListener('popstate', () => {
+  if (ignoraPop) { ignoraPop = false; if (!$('#sheet').hidden) history.pushState({ riquadro: 1 }, ''); return; }
+  if (!$('#sheet').hidden) chiudi(true);
+});
+function apri(html) { const s = $('#sheet'); if (s.hidden && !(history.state && history.state.riquadro)) history.pushState({ riquadro: 1 }, ''); s.innerHTML = `<div class="panel" role="dialog">${html}</div>`; s.hidden = false; const f = s.querySelector('input[type=text]'); }
+function chiudi(daIndietro) { if (!daIndietro && history.state && history.state.riquadro) { ignoraPop = true; history.back(); } $('#sheet').hidden = true; $('#sheet').innerHTML = ''; gal = null; if (typeof urlGal !== 'undefined' && urlGal) { URL.revokeObjectURL(urlGal); urlGal = null; } disegna(); }
 
 function apriPostit(k) {
   const d = daIso(k), g = giorno(k);

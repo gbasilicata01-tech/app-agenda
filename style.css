@@ -238,7 +238,8 @@ body{font-size:16px}
 .claude{right:calc(max(16px,env(safe-area-inset-right,0px)) + 70px)}
 .fotob{right:calc(max(16px,env(safe-area-inset-right,0px)) + 140px)}
 #b-nio.nio-btn{right:max(16px,env(safe-area-inset-right,0px));bottom:max(18px,env(safe-area-inset-bottom,0px));width:52px;height:52px}
-.claude-n{right:calc(max(16px,env(safe-area-inset-right,0px)) + 64px);bottom:calc(max(18px,env(safe-area-inset-bottom,0px)) + 34px)}
+/* 0.17: numerino staccato sopra il pulsante di Claude, un po' più grande, così non si tocca Claude per sbaglio */
+.claude-n{right:calc(max(16px,env(safe-area-inset-right,0px)) + 70px + 26px - 16px);bottom:calc(max(18px,env(safe-area-inset-bottom,0px)) + 70px);min-width:32px;height:32px;border-radius:16px;font-size:15px;line-height:28px}
 .toast{bottom:90px}
 /* Post-it: intestazione della casella dell'ora */
 .ora-l{display:flex;flex-direction:column;font:600 11px "Libre Franklin";color:var(--grey);gap:2px}
